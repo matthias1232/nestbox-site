@@ -1102,7 +1102,12 @@ async fn log_install(ctx: &ServiceContext, environment_id: Uuid, job_id: Uuid, m
     }
 }
 
-/// Record a failed install: state, error, profile status, job.
+/// Record a failed install: state, error, profile status, container, job.
+///
+/// The row is committed first so a reader never sees "still installing" after
+/// the attempt has given up, then the server container is stopped because a
+/// failed install no longer reserves its memory, and only then does the job
+/// close.
 async fn fail_install(
     ctx: &ServiceContext,
     environment_id: Uuid,
@@ -1132,6 +1137,24 @@ async fn fail_install(
         .map_err(ApiError::from)?;
     }
     job_store::log(&mut scope, job_id, "error", message)
+        .await
+        .map_err(ApiError::from)?;
+    // The failure is committed before the container is touched, so the row is
+    // honest even if the stop hangs: the operator reads "failed", not "still
+    // installing" while a dead server holds memory. The stop itself is a
+    // network call and therefore happens outside the transaction (ADR 0028).
+    scope.commit().await.map_err(ApiError::from)?;
+
+    // A failed install releases its reservation (`reserves()` is false for
+    // `failed`), so a server container that was already started would keep
+    // holding memory the node now believes is free. Stop it, and let the next
+    // attempt start from a clean name. A missing container is not an error:
+    // failures before the serve step have nothing to stop.
+    let _ = ctx.runtime.stop_model(&install.model_key).await;
+
+    // The job closes last: if this process dies between the two commits, the
+    // boot settlement closes the job instead of leaving it "running".
+    let mut scope = TenantScope::begin(&ctx.pool, environment_id)
         .await
         .map_err(ApiError::from)?;
     job_store::finish(&mut scope, job_id, None)
