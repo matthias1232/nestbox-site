@@ -336,7 +336,7 @@ uses to find it.
 | `agent_routing_service` | whether subscription traffic goes through the accounting proxy (`/s/<sandbox>/u/https/…`, the agent's own login unchanged), and the per-agent exports that decision writes |
 | `agent_launch_service` | the launcher, agentctl, env.sh and the per-agent `.nestbox/agent/<agent>.sh` written into a sandbox |
 | `agent_activity_service` | which tmux panes run an agent, and whether one is busy |
-| `egress_live_service` | switching a sandbox's proxy mode without a new container, the revert timer that switches it back (`revert_plan`, `revert_due`), and the `direct` exception that still rebuilds |
+| `egress_live_service` | switching a sandbox's proxy mode without a new container, the revert timer that switches it back (`revert_plan`, `revert_due`), and the `direct` exception that still rebuilds (with the timer, the audit and the live event carried into `set_egress_mode_rebuilding`) |
 | `agent_activity_service` | which tmux panes run an agent, whether one is busy, restarting a pane or a supervised agent, recent model traffic |
 | `egress_live_service` | switching a sandbox's proxy mode without a new container |
 | `presence_service` | who is connected to a sandbox now |
@@ -360,3 +360,7 @@ seen reaching, in audit mode: OpenShell logs them instead of blocking.
 `policy_service::forget_pushed_policy` drops a sandbox's cached fingerprint, so every path that
 creates its container again (`sandbox_service::recreate`, `builder_service::recreate_in_place`, the
 cutover and the rollback of `move_service`) gets the policy pushed on the next reconcile pass.
+seen reaching, in audit mode: OpenShell logs them instead of blocking. A host that was never reached
+before is therefore denied once; `policy_service::sync_openshell_soon` (called by
+`telemetry_service::pull_openshell_events` on such a denial, debounced per sandbox) pushes again
+after two seconds instead of leaving the request blocked until the next reconcile pass.

@@ -15,7 +15,7 @@ evaluation windows, plus live chats, the topology and the shared terminals.
 | `agents.js` | its pure logic: agent labels, the busy sentence of the switch dialog, the login line |
 | `NetworkCard.jsx` | the four proxy modes and the evaluation windows |
 | `AllowAllBanner.jsx` | the loud banner while everything is allowed |
-| `network.js` | the proxy modes, durations and banner sentence; pure, tested with `node --test network.test.js` |
+| `network.js` | the proxy modes, durations and banner sentence (including the honest OpenShell note that a never-reached host opens after its first attempt); pure, tested with `node --test network.test.js` |
 | `SessionsPanel.jsx` | all shared terminal tabs and the desktop |
 | `TerminalPopout.jsx`, `DesktopPopout.jsx` | the pop-out windows without a sidebar |
 | `SessionsPanel.jsx` | all shared terminal tabs ("Connected now" from `control.presence`, then terminals and desktop behind two tabs) |

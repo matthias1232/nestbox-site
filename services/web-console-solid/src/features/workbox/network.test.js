@@ -30,6 +30,49 @@ test('a window on OpenShell mentions OpenShell', () => {
   assert.match(sentence, /OpenShell/);
 });
 
+test('on OpenShell the sentence says a new host is opened after its first attempt', () => {
+  const control = {
+    runtime: 'openshell',
+    allow_all: true,
+    egress: { mode: 'forward_proxy' },
+    windows: [{ id: 'w1', mode: 'bypass', channel: 'all', expires_at: null, scope: 'sandbox' }],
+  };
+  assert.match(allowAllSentence(control), /first attempt/);
+});
+
+test('the note follows the runtime the summary names, and is said when there is none', () => {
+  const window = [{ id: 'w1', mode: 'audit', channel: 'all', expires_at: null, scope: 'sandbox' }];
+  const onOpenShell = allowAllSentence({
+    runtime: 'openshell',
+    allow_all: true,
+    egress: { mode: 'hybrid' },
+    windows: window,
+  });
+  assert.match(onOpenShell, /first attempt/);
+  // A sandbox on Docker has a host wildcard, so the caveat would be wrong.
+  const onDocker = allowAllSentence({
+    runtime: 'docker',
+    allow_all: true,
+    egress: { mode: 'hybrid' },
+    windows: window,
+  });
+  assert.doesNotMatch(onDocker, /first attempt/);
+  // Old summaries carry no runtime at all; there the note is said.
+  const unknown = allowAllSentence({ allow_all: true, egress: { mode: 'hybrid' }, windows: window });
+  assert.match(unknown, /first attempt/);
+});
+
+test('the proxy-off sentence carries the OpenShell note too', () => {
+  const sentence = allowAllSentence({
+    runtime: 'openshell',
+    allow_all: true,
+    egress: { mode: 'off_allow_all' },
+    windows: [],
+  });
+  assert.match(sentence, /Proxy is off/);
+  assert.match(sentence, /first attempt/);
+});
+
 test('a window for everything names all four firewalls', () => {
   const sentence = allowAllSentence({
     allow_all: true,

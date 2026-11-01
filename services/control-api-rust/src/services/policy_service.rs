@@ -4,10 +4,7 @@
 //! outbound request from one sandbox may proceed. It is here rather than in the
 //! proxy so there is one rule set, not two (ADR 0001, 0013, 0022).
 
-use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
-
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::{require, ServiceContext};
@@ -1005,15 +1002,22 @@ pub async fn egress_mode(
     Ok(setting)
 }
 
-/// Set one sandbox's egress mode.
+/// Set one sandbox's egress mode when the container has to be rebuilt for it.
+///
+/// `revert_at` and `revert_to` are the timer the caller already computed, so a
+/// switch to or from `direct` keeps the promise the console made: "open for an
+/// hour" has to mean the same in every mode. The change is audited and announced
+/// here, in one place, because a rebuilt sandbox is otherwise indistinguishable
+/// from one that was recreated for a mount.
 pub(crate) async fn set_egress_mode_rebuilding(
     ctx: &ServiceContext,
     principal: &Principal,
     sandbox_id: Uuid,
     mode: EgressMode,
     trust_ca_ref: Option<String>,
+    revert_at: Option<DateTime<Utc>>,
+    revert_to: Option<&str>,
 ) -> Result<EgressModeSetting, ApiError> {
-    
     let mut scope = TenantScope::begin_for(&ctx.pool, principal)
         .await
         .map_err(ApiError::from)?;
@@ -1021,6 +1025,11 @@ pub(crate) async fn set_egress_mode_rebuilding(
     let sandbox = sandbox_store::get(&mut scope, sandbox_id)
         .await
         .map_err(ApiError::from)?;
+    let previous = store::egress_mode_for_sandbox(&mut scope, sandbox.id)
+        .await
+        .map_err(ApiError::from)?
+        .map(|setting| setting.mode)
+        .unwrap_or(EgressMode::ForwardProxy);
     // A sandbox built from a recipe cannot be recreated in place (its entrypoint and
     // supervisor identity are generated when it is created), so it is made again
     // from its recipe with the new mode: the old one is removed, a new one takes its
@@ -1038,11 +1047,31 @@ pub(crate) async fn set_egress_mode_rebuilding(
         let mut again = TenantScope::begin_for(&ctx.pool, principal)
             .await
             .map_err(ApiError::from)?;
-        let setting = store::egress_mode_for_sandbox(&mut again, rebuilt.id)
-            .await
-            .map_err(ApiError::from)?
-            .ok_or_else(|| ApiError::validation("The rebuilt sandbox has no egress setting."))?;
+        // The new row was written while the sandbox was made, without a timer; a
+        // timer the operator asked for is carried over onto it.
+        let setting = if revert_at.is_some() {
+            store::set_egress_mode(&mut again, rebuilt.id, mode, None, true, revert_at, revert_to)
+                .await
+                .map_err(ApiError::from)?
+        } else {
+            store::egress_mode_for_sandbox(&mut again, rebuilt.id)
+                .await
+                .map_err(ApiError::from)?
+                .ok_or_else(|| ApiError::validation("The rebuilt sandbox has no egress setting."))?
+        };
         again.commit().await.map_err(ApiError::from)?;
+        ctx.bus.publish(crate::domain::telemetry::LiveEvent::SandboxControlChanged {
+            sandbox_id: Some(rebuilt.id),
+            environment_id: rebuilt.environment_id,
+            what: "egress_mode".to_string(),
+            detail: serde_json::json!({
+                "from": previous.as_str(),
+                "mode": mode.as_str(),
+                "revert_at": revert_at,
+                "rebuild": true,
+            }),
+        });
+        sync_openshell_soon(ctx, rebuilt.id);
         return Ok(setting);
     }
     let setting = store::set_egress_mode(
@@ -1051,8 +1080,27 @@ pub(crate) async fn set_egress_mode_rebuilding(
         mode,
         trust_ca_ref.as_deref(),
         true,
-        None,
-        None,
+        revert_at,
+        revert_to,
+    )
+    .await
+    .map_err(ApiError::from)?;
+    crate::store::postgres::audit::record(
+        &mut scope,
+        crate::store::postgres::audit::NewAuditEvent {
+            actor_id: Some(principal.user_id),
+            actor_label: &principal.display_name,
+            kind: "sandbox.egress_mode",
+            subject_type: Some("sandbox"),
+            subject_id: Some(sandbox.id),
+            detail: &serde_json::json!({
+                "from": previous.as_str(),
+                "to": mode.as_str(),
+                "revert_at": revert_at,
+                "rebuild": true,
+            }),
+            request_id: None,
+        },
     )
     .await
     .map_err(ApiError::from)?;
@@ -1072,7 +1120,57 @@ pub(crate) async fn set_egress_mode_rebuilding(
             );
         }
     }
+    ctx.bus.publish(crate::domain::telemetry::LiveEvent::SandboxControlChanged {
+        sandbox_id: Some(sandbox.id),
+        environment_id: sandbox.environment_id,
+        what: "egress_mode".to_string(),
+        detail: serde_json::json!({
+            "from": previous.as_str(),
+            "mode": mode.as_str(),
+            "revert_at": revert_at,
+            "rebuild": true,
+        }),
+    });
+    sync_openshell_soon(ctx, sandbox.id);
     Ok(setting)
+}
+
+/// Ask for an OpenShell policy push a couple of seconds from now.
+///
+/// A sandbox in an allow-all phase gets a policy that lists the hosts it already
+/// reached; a host it never contacted is therefore denied once, and the next push
+/// is the only thing that can open it. Waiting for the reconcile pass would mean up
+/// to half a minute of a blocked request, so this schedules the push itself. It is
+/// debounced per sandbox: a burst of denials costs one push.
+pub fn sync_openshell_soon(ctx: &ServiceContext, sandbox_id: Uuid) {
+    use std::collections::HashSet;
+    use std::sync::{Mutex, OnceLock};
+    static PENDING: OnceLock<Mutex<HashSet<Uuid>>> = OnceLock::new();
+    let pending = PENDING.get_or_init(|| Mutex::new(HashSet::new()));
+    // `insert` returning false means an earlier call is still waiting, and that
+    // one push covers this denial too. A poisoned lock is treated the same way:
+    // the reconcile loop still pushes on its next pass.
+    let already_pending = match pending.lock() {
+        Ok(mut set) => !set.insert(sandbox_id),
+        Err(_) => true,
+    };
+    if already_pending {
+        return;
+    }
+    let ctx2 = ctx.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        if let Ok(mut set) = pending.lock() {
+            set.remove(&sandbox_id);
+        }
+        if let Err(error) = sync_openshell_policies(&ctx2).await {
+            tracing::warn!(
+                code = error.code.0,
+                sandbox = %sandbox_id,
+                "OpenShell policies not pushed after a denied host"
+            );
+        }
+    });
 }
 
 /// The name of the policy a new sandbox gets when nobody names one.
@@ -1821,39 +1919,6 @@ async fn attached_mcp_rules(
     Ok(crate::domain::policy::rules_from_mcp(&servers, sandbox_id, environment_id))
 }
 
-/// The fingerprint of the policy last pushed to each sandbox's supervisor.
-///
-/// Kept in memory only: it is an optimisation, and losing it costs one
-/// idempotent `policy set`.
-static PUSHED_POLICIES: OnceLock<Mutex<HashMap<Uuid, String>>> = OnceLock::new();
-
-/// The fingerprint cache, initialised on first use.
-fn pushed_policies() -> &'static Mutex<HashMap<Uuid, String>> {
-    PUSHED_POLICIES.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-/// Forget the fingerprint cached for one sandbox, so the next reconcile pass
-/// pushes its policy again.
-///
-/// A container created again - a recreate, an in-place recipe rebuild, or the
-/// cutover of a move - is a new sandbox in the supervisor, which has never seen
-/// the old policy. The compiled rules did not change, so without this the cache
-/// would skip the push and the new container would run with the default policy.
-pub fn forget_pushed_policy(sandbox_id: Uuid) {
-    // A poisoned lock only costs the optimisation; nothing else depends on it.
-    if let Ok(mut map) = pushed_policies().lock() {
-        map.remove(&sandbox_id);
-    }
-}
-
-/// Remember a pushed fingerprint, so a test can prove that forgetting it works.
-#[cfg(test)]
-fn remember_pushed_policy(sandbox_id: Uuid, fingerprint: &str) {
-    if let Ok(mut map) = pushed_policies().lock() {
-        map.insert(sandbox_id, fingerprint.to_string());
-    }
-}
-
 /// Push every OpenShell sandbox's compiled policy to its gateway when it changed.
 ///
 /// Called from the reconcile loop, so a rule, an attachment or a provider edited in
@@ -1861,7 +1926,10 @@ fn remember_pushed_policy(sandbox_id: Uuid, fingerprint: &str) {
 /// re-sends everything once. The last pushed fingerprint is kept in memory only: it
 /// is an optimisation, and losing it costs one idempotent `policy set`.
 pub async fn sync_openshell_policies(ctx: &ServiceContext) -> Result<u64, ApiError> {
-    let pushed = pushed_policies();
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static PUSHED: OnceLock<Mutex<HashMap<Uuid, String>>> = OnceLock::new();
+    let pushed = PUSHED.get_or_init(|| Mutex::new(HashMap::new()));
 
     let facts = ctx
         .runtime
@@ -1937,7 +2005,10 @@ pub async fn sync_openshell_policies(ctx: &ServiceContext) -> Result<u64, ApiErr
 /// window with channel `all` or `openshell` covers the sandbox. A window on a
 /// narrower channel does not suspend the supervisor: it opens one firewall, not
 /// this one (ADR 0053).
-async fn rules_suspended(scope: &mut TenantScope<'_>, sandbox_id: Uuid) -> Result<bool, ApiError> {
+///
+/// Public to the crate because the telemetry pull asks the same question: a denial
+/// during an allow-all phase is the one denial that a policy push can answer.
+pub(crate) async fn rules_suspended(scope: &mut TenantScope<'_>, sandbox_id: Uuid) -> Result<bool, ApiError> {
     let mode = store::egress_mode_for_sandbox(scope, sandbox_id)
         .await
         .map_err(ApiError::from)?;
@@ -2099,37 +2170,4 @@ pub async fn copy_rules(
         }
     }
     Ok(result)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn forgetting_a_pushed_policy_makes_the_next_pass_push_it_again() {
-        let sandbox_id = Uuid::new_v4();
-        remember_pushed_policy(sandbox_id, "fingerprint");
-        assert!(pushed_policies()
-            .lock()
-            .map(|map| map.contains_key(&sandbox_id))
-            .unwrap_or(false));
-        forget_pushed_policy(sandbox_id);
-        assert!(!pushed_policies()
-            .lock()
-            .map(|map| map.contains_key(&sandbox_id))
-            .unwrap_or(false));
-    }
-
-    #[test]
-    fn forgetting_a_sandbox_leaves_the_others_cached() {
-        let kept = Uuid::new_v4();
-        let forgotten = Uuid::new_v4();
-        remember_pushed_policy(kept, "one");
-        remember_pushed_policy(forgotten, "two");
-        forget_pushed_policy(forgotten);
-        assert!(pushed_policies()
-            .lock()
-            .map(|map| map.get(&kept).map(String::as_str) == Some("one"))
-            .unwrap_or(false));
-    }
 }

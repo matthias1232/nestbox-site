@@ -99,14 +99,32 @@ export function openWindows(control) {
   return (control?.windows || []).filter((entry) => !entry.expires_at || Date.parse(entry.expires_at) > now);
 }
 
+// What "allow everything" cannot do on OpenShell: the supervisor has no host
+// wildcard, so the policy lists the hosts the sandbox already reached. A host it
+// never contacted is opened by the next push, seconds after its first attempt —
+// the sentence says so instead of promising an open door on the first try.
+const OPENSHELL_NOTE =
+  ' On OpenShell, hosts this sandbox never reached before are opened a few seconds after their first attempt.';
+
+// Whether the sandbox runs under OpenShell. The summary carries the runtime on
+// the sandbox (`runtime`) or, until B25 adds it, nowhere: with no field the note
+// is always said, because a sandbox whose runtime is unknown is more likely to be
+// an OpenShell one than not, and the sentence claims nothing wrong for Docker.
+function onOpenshell(control) {
+  const runtime = control?.runtime || control?.node?.runtime;
+  if (runtime) return runtime === 'openshell';
+  return true;
+}
+
 // A short English sentence for the loud banner, or null when nothing is
 // allowed. Two different sentences, because the two situations are different:
 // with the proxy off nothing is even seen, while an evaluation window still
 // records what the rules would have blocked.
 export function allowAllSentence(control) {
   if (!control) return null;
+  const note = onOpenshell(control) ? OPENSHELL_NOTE : '';
   if (control.egress?.mode === 'off_allow_all') {
-    return 'Proxy is off: everything is allowed and only recorded.';
+    return `Proxy is off: everything is allowed and only recorded.${note}`;
   }
   const windows = openWindows(control);
   // `allow_all` without a listed window is an older summary of the same fact:
@@ -116,7 +134,7 @@ export function allowAllSentence(control) {
   const covered = whole
     ? joinWords(['network', 'DNS', 'MCP', 'OpenShell'])
     : joinWords([...new Set(windows.map((entry) => CHANNEL_WORD[entry.channel] || entry.channel))]);
-  return `Everything is allowed (evaluation mode) for ${covered}; every decision is recorded.`;
+  return `Everything is allowed (evaluation mode) for ${covered}; every decision is recorded.${note}`;
 }
 
 // When "allow everything" ends by itself; null when it lasts until somebody
