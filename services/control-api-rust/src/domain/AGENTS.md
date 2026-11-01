@@ -64,6 +64,7 @@ microseconds is that it has none.
 | `mcp.rs` | MCP server definition, sandbox attachment, tool call, JSON-RPC recognition |
 | `media.rs` | Media kind, target, the sandbox-over-environment rule, the allow-list refusal |
 | `agent_config.rs` | The startup files an agent gets (`settings.json`, `opencode.json`), the gateway environment, and the model-router base URLs; a granted model list beats a single profile model |
+| `privacy_fake.rs` | The fake value a replacement puts into the text for one finding: `fake_for` derives it from the fingerprint, keeps the original's format, and marks secrets instead of inventing them |
 
 ## Extending this module
 
