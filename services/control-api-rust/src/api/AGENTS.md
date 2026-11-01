@@ -58,6 +58,8 @@ The architecture test enforces the last two.
 | `media.rs` | Media settings, a sandbox's choice, renders and assets, and the media-token bridge |
 | `sandboxes_terminal.rs` | The terminal WebSocket and the stored tab list a reload reopens (`feat/terminal`) |
 | `topology.rs` | The cluster graph and its live edges (`feat/live-traffic`) |
+| `privacy.rs` | Content privacy: the policy and the detector catalogue, a filter test, the incident list (optional sandbox, filters, cursor), the admin purge |
+| `privacy_report.rs` | The incident export (CSV or JSON, never the plaintext) and the summary counts |
 
 The Admin Center's read endpoints (`traffic.rs`, `topology.rs`) take a window and
 return a bounded page. `GET /topology` without `?live=` is the static graph

@@ -375,3 +375,22 @@ seen reaching, in audit mode: OpenShell logs them instead of blocking. A host th
 before is therefore denied once; `policy_service::sync_openshell_soon` (called by
 `telemetry_service::pull_openshell_events` on such a denial, debounced per sandbox) pushes again
 after two seconds instead of leaving the request blocked until the next reconcile pass.
+
+## Content privacy (DLP)
+
+`privacy_service` is the one DLP path. `inspect` resolves the effective policy
+(sandbox row, environment row, organisation baseline, code defaults), refuses a
+body above the policy's `max_inspect_bytes` with 413 `privacy.too_large`, drops
+the findings an allowlist exempts, and writes one incident per remaining finding:
+masked value, fingerprint, **configured** and applied action, replacement,
+request id, conversation, direction, node and source. The answer carries the
+rewritten text plus a `policy` block (`mode`, `fail_closed`, `max_inspect_bytes`,
+`keep_chats`) that the accounting proxy caches. With `allow_reveal` on in
+`observe`/`review`, the value is handed to `privacy_reveal_service::hold` **after**
+the incidents are committed, because the reveal row's foreign key points at them.
+
+`incidents` (optional sandbox, filters, keyset cursor), `summary` (applied and
+configured counts per detector) and `incidents_for_export` read the evidence;
+`apply_retention` sweeps every tenant at its own `retention_days`, one statement
+per environment. `privacy_report_service` turns the same filter into CSV or JSON,
+and never includes a value: the incident row has no column for one.

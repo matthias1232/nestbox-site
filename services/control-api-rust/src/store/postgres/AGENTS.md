@@ -58,6 +58,7 @@ the codebase where SQL appears.
 | `agent_activity.rs` | Whether a sandbox talked to a model in the last 30 seconds, from `telemetry_events` |
 | `agent_routing.rs` | `sandbox_agent_routing`: whether a sandbox sends subscription model traffic through the accounting proxy; read one, upsert one, a missing row is "never switched" |
 | `model_grants.rs` | `model_grants`: list, one row, the grants that apply to a sandbox, insert, delete, the sandboxes a change reaches, and the owner/pack/status facts of one sandbox |
+| `privacy.rs` | Privacy settings per scope and the incidents they produced: insert with request/conversation/direction/configured-action/replacement, the filtered keyset list joined with the sandbox name, the summary counts, the admin purge, and the per-scope retention sweep |
 
 ## Reading the traffic log
 

@@ -65,6 +65,7 @@ microseconds is that it has none.
 | `media.rs` | Media kind, target, the sandbox-over-environment rule, the allow-list refusal |
 | `agent_config.rs` | The startup files an agent gets (`settings.json`, `opencode.json`), the gateway environment, and the model-router base URLs; a granted model list beats a single profile model |
 | `privacy_fake.rs` | The fake value a replacement puts into the text for one finding: `fake_for` derives it from the fingerprint, keeps the original's format, and marks secrets instead of inventing them |
+| `privacy.rs` | The DLP mode ladder, the eleven detectors and their default actions, the settings a scope inherits (including the organisation baseline), the pure `apply` with its replacement |
 
 ## Extending this module
 
@@ -89,3 +90,22 @@ the egress lock the node list draws next to it — the `status.tsv` dump parser 
 address" request. `egress.rs` decides with `would_deny` and the `off_allow_all` answer.
 `openshell_policy.rs` compiles rules into an OpenShell policy; `allow_hosts` adds the destinations a
 suspended sandbox may still reach, in audit mode, because OpenShell 0.1.6 has no host wildcard.
+
+## Content privacy (ADR 0061-0064)
+
+`privacy.rs` is the whole DLP rule set in one pure file: the mode ladder
+(`off`/`observe`/`review`/`strict`), the eleven detectors with their default
+actions, `effective_action` (one function, so no call site re-derives the mode
+matrix), and `apply`, which turns findings into a rewritten text and one
+`Decision` each. A `Decision` carries the **configured** and the **effective**
+action, because in `observe` those differ and the difference is the evidence.
+
+Two rules the type carries rather than a comment: a secret detector
+(`credentials`, `api_keys`, `credit_cards`, `iban`, `national_ids`) may not be set
+to `allow` — `PrivacyUpdate::validate` says so in a sentence — and `replacement`
+is capped at the incident column's 300 characters.
+
+`PrivacySettings::from_layer_json` reads the organisation baseline, the weakest
+layer of `sandbox row → environment row → organisation row → defaults`. The
+replacement text itself comes from `privacy_fake.rs` (package P02), which
+`privacy.rs` declares with `#[path]` until `domain/mod.rs` grows the line.

@@ -23,11 +23,40 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+/// The invented values that `replace` puts into the text (package P02).
+///
+/// Declared here rather than in `domain/mod.rs` because that file belongs to
+/// wave 0, which this package may not touch, and the module was not declared
+/// there. `#[path]` makes this the same file, not a copy; when the declaration
+/// moves to `mod.rs` this line goes away and the path shortens to
+/// `crate::domain::privacy_fake`.
+#[path = "privacy_fake.rs"]
+pub mod privacy_fake;
+
 /// The default retention of an incident, in days.
 ///
 /// Kept next to the type so the built-in default and the column default in
 /// `0056_privacy_layer.sql` cannot drift.
 pub const DEFAULT_RETENTION_DAYS: i32 = 30;
+
+/// The default retention of a chat record, in days.
+///
+/// A chat record holds the original text of a conversation, which is more than
+/// an incident excerpt; the default matches the product promise ("30 days when
+/// the checkbox is on").
+pub const DEFAULT_CHAT_RETENTION_DAYS: i32 = 30;
+
+/// The default cap on one inspected body, in bytes.
+///
+/// One MiB is a big chat turn and a small document; the ceiling exists because
+/// inspection copies the content, and an unbounded copy is a memory weapon.
+pub const DEFAULT_MAX_INSPECT_BYTES: i32 = 1_048_576;
+
+/// The narrowest content cap an operator may configure.
+pub const MIN_INSPECT_BYTES: i32 = 65_536;
+
+/// The widest content cap an operator may configure.
+pub const MAX_INSPECT_BYTES: i32 = 16_777_216;
 
 /// How many characters of a value the mask keeps at each end.
 const MASK_EDGE: usize = 2;
@@ -187,8 +216,8 @@ impl IncidentAction {
 /// What kind of sensitive content a detector looks for.
 ///
 /// The set is closed on purpose: the database CHECK, the `detectors` array and
-/// the scraper in `privacy_service` all name the same ten things, and a new one
-/// is a code change in all three places rather than a free-form string.
+/// the scanner in `privacy_service` all name the same eleven things, and a new
+/// one is a code change in all three places rather than a free-form string.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Detector {
@@ -204,13 +233,16 @@ pub enum Detector {
     PhoneNumbers,
     Iban,
     CreditCards,
+    /// A national identification or tax number: German Steuer-ID, US SSN,
+    /// Swiss AHV number, Austrian social-security number.
+    NationalIds,
     /// An amount with a currency: `$1,240.00`, `900 EUR`.
     FinancialData,
 }
 
 impl Detector {
     /// Every detector, in the order a report lists them.
-    pub const ALL: [Detector; 10] = [
+    pub const ALL: [Detector; 11] = [
         Detector::Credentials,
         Detector::ApiKeys,
         Detector::EmailAddresses,
@@ -220,6 +252,7 @@ impl Detector {
         Detector::PhoneNumbers,
         Detector::Iban,
         Detector::CreditCards,
+        Detector::NationalIds,
         Detector::FinancialData,
     ];
 
@@ -235,6 +268,7 @@ impl Detector {
             Self::PhoneNumbers => "phone_numbers",
             Self::Iban => "iban",
             Self::CreditCards => "credit_cards",
+            Self::NationalIds => "national_ids",
             Self::FinancialData => "financial_data",
         }
     }
@@ -251,6 +285,7 @@ impl Detector {
             "phone_numbers" => Some(Self::PhoneNumbers),
             "iban" => Some(Self::Iban),
             "credit_cards" => Some(Self::CreditCards),
+            "national_ids" => Some(Self::NationalIds),
             "financial_data" => Some(Self::FinancialData),
             _ => None,
         }
@@ -269,25 +304,54 @@ impl Detector {
             Self::PhoneNumbers => "PHONE_NUMBERS",
             Self::Iban => "IBAN",
             Self::CreditCards => "CREDIT_CARDS",
+            Self::NationalIds => "NATIONAL_IDS",
             Self::FinancialData => "FINANCIAL_DATA",
         }
     }
 
+    /// The human label of the detector, for a settings screen or a report.
+    ///
+    /// Separate from [`Detector::label`], which is the SHOUTED token inside a
+    /// rewritten text: that one must never change silently, this one may.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Credentials => "Passwords and tokens",
+            Self::ApiKeys => "Provider keys and JWTs",
+            Self::EmailAddresses => "Email addresses",
+            Self::PersonNames => "Person names",
+            Self::IpAddresses => "IP addresses",
+            Self::Hostnames => "Hostnames",
+            Self::PhoneNumbers => "Phone numbers",
+            Self::Iban => "Bank accounts (IBAN)",
+            Self::CreditCards => "Card numbers",
+            Self::NationalIds => "National ID and tax numbers",
+            Self::FinancialData => "Amounts and currencies",
+        }
+    }
+
+    /// Whether a match of this detector is a secret.
+    ///
+    /// A secret is never rewritten into "allowed": the allow-list exists for
+    /// the single value an operator really meant to send, and a policy that
+    /// lets every card number through is the failure this product prevents.
+    pub fn is_secret(self) -> bool {
+        matches!(
+            self,
+            Self::Credentials | Self::ApiKeys | Self::Iban | Self::CreditCards | Self::NationalIds
+        )
+    }
+
     /// What this detector does when the policy does not say otherwise.
     ///
-    /// A credential, a key, an account number and a card number are secrets and
+    /// A credential, a key, an account number and a national ID are secrets and
     /// are blocked by default. Everything else is personal or competitive data
     /// whose loss spoils the answer: replacing it keeps the conversation usable,
     /// which is what makes a strict default deployable at all.
     pub fn default_action(self) -> Action {
-        match self {
-            Self::Credentials | Self::ApiKeys | Self::Iban | Self::CreditCards => Action::Block,
-            Self::EmailAddresses
-            | Self::PersonNames
-            | Self::IpAddresses
-            | Self::Hostnames
-            | Self::PhoneNumbers
-            | Self::FinancialData => Action::Replace,
+        if self.is_secret() {
+            Action::Block
+        } else {
+            Action::Replace
         }
     }
 }
@@ -389,6 +453,18 @@ pub struct PrivacySettings {
     pub block_cloud_egress: bool,
     /// How long an incident is kept, in days.
     pub retention_days: i32,
+    /// Whether the plaintext of a finding may be shown once (the reveal).
+    pub allow_reveal: bool,
+    /// Whether the original chat text of a request is kept at all.
+    pub keep_chats: bool,
+    /// How long a chat record is kept, in days.
+    pub chat_retention_days: i32,
+    /// Whether an inspection that fails refuses the request instead of letting
+    /// it through. Off by default: a failed inspection must not take an agent
+    /// down unless an operator said that it should.
+    pub fail_closed: bool,
+    /// The largest body one inspection accepts, in bytes.
+    pub max_inspect_bytes: i32,
     /// Who saved the row last; `None` for the built-in default.
     pub updated_by: Option<Uuid>,
     /// `None` for the built-in default, which has no row.
@@ -408,6 +484,11 @@ impl PrivacySettings {
             actions: BTreeMap::new(),
             block_cloud_egress: true,
             retention_days: DEFAULT_RETENTION_DAYS,
+            allow_reveal: false,
+            keep_chats: false,
+            chat_retention_days: DEFAULT_CHAT_RETENTION_DAYS,
+            fail_closed: false,
+            max_inspect_bytes: DEFAULT_MAX_INSPECT_BYTES,
             updated_by: None,
             updated_at: None,
         }
@@ -429,6 +510,65 @@ impl PrivacySettings {
             .get(&detector)
             .copied()
             .unwrap_or_else(|| detector.default_action())
+    }
+
+    /// The policy an organisation baseline describes, on top of the code defaults.
+    ///
+    /// The organisation row is the last layer before the code
+    /// (`sandbox row → environment row → organisation row → defaults`), so a
+    /// field it omits falls back to [`PrivacySettings::strict_default`] and never
+    /// to another tenant's row. Unknown spellings are ignored for the same
+    /// reason: a baseline that this build cannot read must not silently widen
+    /// what leaves a sandbox, and the strict default is the narrow reading.
+    pub fn from_layer_json(value: &serde_json::Value) -> Self {
+        let base = Self::strict_default();
+        let flag = |key: &str, fallback: bool| {
+            value
+                .get(key)
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(fallback)
+        };
+        let days = |key: &str, fallback: i32| {
+            value
+                .get(key)
+                .and_then(serde_json::Value::as_i64)
+                .map(|number| number as i32)
+                .unwrap_or(fallback)
+        };
+        let detectors: Vec<Detector> = value
+            .get("detectors")
+            .and_then(serde_json::Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .filter_map(Detector::parse)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let actions: BTreeMap<Detector, Action> = value
+            .get("actions")
+            .and_then(|actions| serde_json::from_value(actions.clone()).ok())
+            .unwrap_or_default();
+        Self {
+            sandbox_id: None,
+            mode: value
+                .get("mode")
+                .and_then(serde_json::Value::as_str)
+                .and_then(PrivacyMode::parse)
+                .unwrap_or(base.mode),
+            detectors,
+            actions,
+            block_cloud_egress: flag("block_cloud_egress", base.block_cloud_egress),
+            retention_days: days("retention_days", base.retention_days),
+            allow_reveal: flag("allow_reveal", base.allow_reveal),
+            keep_chats: flag("keep_chats", base.keep_chats),
+            chat_retention_days: days("chat_retention_days", base.chat_retention_days),
+            fail_closed: flag("fail_closed", base.fail_closed),
+            max_inspect_bytes: days("max_inspect_bytes", base.max_inspect_bytes),
+            updated_by: None,
+            updated_at: None,
+        }
     }
 }
 
@@ -456,6 +596,21 @@ pub struct PrivacyUpdate {
     /// Defaults to 30 days.
     #[serde(default = "default_retention_days")]
     pub retention_days: i32,
+    /// Defaults to `false`: showing a found value is an explicit opt-in.
+    #[serde(default)]
+    pub allow_reveal: bool,
+    /// Defaults to `false`: keeping the original chat text is an explicit opt-in.
+    #[serde(default)]
+    pub keep_chats: bool,
+    /// Defaults to 30 days.
+    #[serde(default = "default_chat_retention_days")]
+    pub chat_retention_days: i32,
+    /// Defaults to `false`: a failed inspection lets the request through.
+    #[serde(default)]
+    pub fail_closed: bool,
+    /// Defaults to one MiB.
+    #[serde(default = "default_max_inspect_bytes")]
+    pub max_inspect_bytes: i32,
 }
 
 impl Default for PrivacyUpdate {
@@ -467,6 +622,11 @@ impl Default for PrivacyUpdate {
             actions: settings.actions,
             block_cloud_egress: settings.block_cloud_egress,
             retention_days: settings.retention_days,
+            allow_reveal: settings.allow_reveal,
+            keep_chats: settings.keep_chats,
+            chat_retention_days: settings.chat_retention_days,
+            fail_closed: settings.fail_closed,
+            max_inspect_bytes: settings.max_inspect_bytes,
         }
     }
 }
@@ -479,15 +639,43 @@ fn default_retention_days() -> i32 {
     DEFAULT_RETENTION_DAYS
 }
 
+fn default_chat_retention_days() -> i32 {
+    DEFAULT_CHAT_RETENTION_DAYS
+}
+
+fn default_max_inspect_bytes() -> i32 {
+    DEFAULT_MAX_INSPECT_BYTES
+}
+
 impl PrivacyUpdate {
     /// Whether this update can be stored.
     ///
-    /// The only rule the database does not already carry as a sentence a user
-    /// can act on is the retention window; it is repeated here so a refusal is a
-    /// 422 with a reason rather than a constraint name.
+    /// Three rules the database does not carry as a sentence a user can act on:
+    /// the two retention windows, the content cap, and the one policy rule that
+    /// matters most — a secret detector may not be switched to `allow`, because
+    /// that would let every card number and every key through. The allow-list
+    /// exists for the one value an operator really meant to send.
     pub fn validate(&self) -> Result<(), String> {
         if !(1..=3650).contains(&self.retention_days) {
             return Err("retention_days must be between 1 and 3650.".into());
+        }
+        if !(1..=3650).contains(&self.chat_retention_days) {
+            return Err("chat_retention_days must be between 1 and 3650.".into());
+        }
+        if !(MIN_INSPECT_BYTES..=MAX_INSPECT_BYTES).contains(&self.max_inspect_bytes) {
+            return Err(format!(
+                "max_inspect_bytes must be between {MIN_INSPECT_BYTES} and {MAX_INSPECT_BYTES}."
+            ));
+        }
+        let secret_allow = self
+            .actions
+            .iter()
+            .any(|(detector, action)| detector.is_secret() && *action == Action::Allow);
+        if secret_allow {
+            return Err(
+                "A secret detector cannot be set to allow; use the allowlist for single values."
+                    .into(),
+            );
         }
         Ok(())
     }
@@ -511,6 +699,11 @@ impl PrivacyUpdate {
             actions: self.actions,
             block_cloud_egress: self.block_cloud_egress,
             retention_days: self.retention_days,
+            allow_reveal: self.allow_reveal,
+            keep_chats: self.keep_chats,
+            chat_retention_days: self.chat_retention_days,
+            fail_closed: self.fail_closed,
+            max_inspect_bytes: self.max_inspect_bytes,
             updated_by: None,
             updated_at: None,
         }
@@ -575,6 +768,14 @@ pub struct Decision {
     pub masked_value: String,
     /// The fingerprint the placeholder is built from.
     pub token: String,
+    /// The text that took the value's place, already capped at
+    /// [`MASK_LIMIT`]: an invented value of the same shape, the masked
+    /// excerpt, or the placeholder.
+    ///
+    /// Held here rather than recomputed from the value, so the value itself
+    /// stays inside [`apply`] and the incident row can carry what a reader
+    /// would see instead.
+    pub replacement: String,
 }
 
 impl Decision {
@@ -584,17 +785,43 @@ impl Decision {
     }
 
     /// How the rewritten content names what was removed.
-    pub fn replacement(&self) -> String {
-        if self.effective == Action::Redact {
-            self.masked_value.clone()
-        } else {
-            format!(
-                "<{}_{}>",
-                self.detector.label(),
-                short_token(&self.token)
-            )
-        }
+    pub fn replacement(&self) -> &str {
+        &self.replacement
     }
+}
+
+/// What replaces one finding in the rewritten text, capped at the column limit.
+///
+/// Three shapes, and the difference is a promise: `redact` keeps the edges and
+/// stars between them, `replace` puts an invented value of the same shape so
+/// the agent can keep working, and a `block` — whose text is discarded anyway —
+/// marks the spot with the placeholder rather than inventing data nobody reads.
+fn replacement_for(
+    detector: Detector,
+    effective: Action,
+    original: &str,
+    masked_value: &str,
+    token: &str,
+) -> String {
+    let text = match effective {
+        Action::Redact => masked_value.to_string(),
+        Action::Replace => {
+            let fake = crate::domain::privacy::privacy_fake::fake_for(
+                detector.as_str(),
+                token,
+                original,
+            );
+            if fake.is_empty() {
+                masked_value.to_string()
+            } else {
+                fake
+            }
+        }
+        Action::Block | Action::Allow => format!("<{}_{}>", detector.label(), short_token(token)),
+    };
+    // The column (and every reader of it) is bounded, so a pathological match
+    // cannot store a page through the replacement.
+    text.chars().take(MASK_LIMIT).collect()
 }
 
 /// The first eight characters of a fingerprint, padded when it is short.
@@ -659,17 +886,26 @@ pub fn apply(settings: &PrivacySettings, marked: &[Marked], text: &str) -> Outco
     for entry in marked {
         let configured = settings.action_for(entry.finding.detector);
         let effective = effective_action(settings.mode, configured, settings.block_cloud_egress);
+        let masked_value = entry.finding.masked();
+        let replacement = replacement_for(
+            entry.finding.detector,
+            effective,
+            entry.finding.value.as_str(),
+            &masked_value,
+            &entry.token,
+        );
         let decision = Decision {
             detector: entry.finding.detector,
             action: configured,
             effective,
-            masked_value: entry.finding.masked(),
+            masked_value,
             token: entry.token.clone(),
+            replacement,
         };
         // A block still rewrites what it refuses: the caller discards the text,
         // and the redacted copy is what a log may keep.
         if effective != Action::Allow && !entry.finding.value.is_empty() {
-            let replacement = decision.replacement();
+            let replacement = decision.replacement().to_string();
             transformed = transformed.replace(entry.finding.value.as_str(), replacement.as_str());
         }
         decisions.push(decision);
@@ -699,16 +935,25 @@ pub fn apply(settings: &PrivacySettings, marked: &[Marked], text: &str) -> Outco
 /// a repeat without being able to read the value.
 ///
 /// `masked_value` and `value_fingerprint` are the only two traces of the match
-/// that exist after the request; the value itself is gone.
+/// that exist after the request; the value itself is gone. Everything else is
+/// context an operator needs to act on the row without opening the content:
+/// which request, which conversation, which way the data was travelling, and
+/// what the policy would have done where it did nothing.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct PrivacyIncident {
     pub id: Uuid,
     pub environment_id: Uuid,
     pub sandbox_id: Uuid,
+    /// The sandbox's name, joined for the list; `None` when the row outlives it.
+    pub sandbox_name: Option<String>,
     /// What fired.
     pub detector: Detector,
     /// What the policy did, not what it asked for.
     pub action: IncidentAction,
+    /// What the policy asked for: `block`, `replace`, `redact` or `allow`. In
+    /// `observe` this is the difference between "nothing happened" and "a block
+    /// was waived", which is why both are stored.
+    pub configured_action: Option<String>,
     /// `info`, `warning` or `critical`, derived from the action.
     pub severity: String,
     /// First and last characters of the value, stars between.
@@ -716,10 +961,25 @@ pub struct PrivacyIncident {
     /// SHA-256 of the value, lowercase hex: recognises a repeat without
     /// revealing the value.
     pub value_fingerprint: Option<String>,
+    /// What took the value's place in the rewritten text: an invented value of
+    /// the same shape, the masked excerpt, or the placeholder. Never the value.
+    pub replacement: Option<String>,
     /// Where the content was going, when the caller named a destination.
     pub destination: Option<String>,
+    /// `outbound` or `inbound`; `None` for a row written before the column.
+    pub direction: Option<String>,
     /// Whether the content counted as a delivery to a cloud destination.
     pub cloud_delivery: bool,
+    /// The proxy's request id, so an incident can be matched to a usage row.
+    pub request_id: Option<String>,
+    /// The conversation or session the content belonged to.
+    pub conversation: Option<String>,
+    /// The node the sandbox ran on when the incident was written.
+    pub node_id: Option<Uuid>,
+    /// `filter`, `document` or `ai_rescan`: which path produced the finding.
+    pub source: String,
+    /// Whether a plaintext holder exists that may still be shown once.
+    pub revealable: bool,
     pub created_at: DateTime<Utc>,
 }
 
@@ -784,23 +1044,26 @@ mod tests {
         let second = apply(&policy, &findings, text);
 
         assert_eq!(first.transformed, second.transformed);
-        assert_eq!(
-            first.transformed,
-            "mail <EMAIL_ADDRESSES_0f1e2d3c> please".to_string()
-        );
+        // The replacement is whatever the fake layer yields for this token; what
+        // matters here is that it is stable, bounded, and in the text.
+        let replacement = first.decisions[0].replacement().to_string();
+        assert!(!replacement.is_empty());
+        assert!(replacement.chars().count() <= 300);
+        assert_eq!(first.transformed, format!("mail {replacement} please"));
         assert_eq!(first.action, Action::Replace);
         assert!(first.permitted);
         assert!(!first.transformed.contains("ada@example.com"));
     }
 
     #[test]
-    fn the_same_value_yields_the_same_placeholder_in_every_message() {
+    fn the_same_value_yields_the_same_replacement_in_every_message() {
         let policy = settings(PrivacyMode::Strict);
         let token = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         let one = apply(&policy, &[marked(Detector::Iban, "DE89370400440532013000", token)], "a DE89370400440532013000");
         let two = apply(&policy, &[marked(Detector::Iban, "DE89370400440532013000", token)], "b DE89370400440532013000");
-        assert_eq!(one.transformed, "a <IBAN_aaaaaaaa>");
-        assert_eq!(two.transformed, "b <IBAN_aaaaaaaa>");
+        assert_eq!(one.decisions[0].replacement(), two.decisions[0].replacement());
+        assert!(!one.transformed.contains("DE89370400440532013000"));
+        assert!(!two.transformed.contains("DE89370400440532013000"));
     }
 
     #[test]
@@ -887,17 +1150,16 @@ mod tests {
     }
 
     #[test]
-    fn detectors_default_to_blocking_only_the_four_secret_kinds() {
+    fn detectors_default_to_blocking_only_the_five_secret_kinds() {
         for detector in Detector::ALL {
-            let expected = match detector {
-                Detector::Credentials
-                | Detector::ApiKeys
-                | Detector::Iban
-                | Detector::CreditCards => Action::Block,
-                _ => Action::Replace,
+            let expected = if detector.is_secret() {
+                Action::Block
+            } else {
+                Action::Replace
             };
             assert_eq!(detector.default_action(), expected, "{}", detector.as_str());
         }
+        assert_eq!(Detector::NationalIds.default_action(), Action::Block);
     }
 
     #[test]
@@ -915,9 +1177,16 @@ mod tests {
         assert_eq!(policy.mode, PrivacyMode::Strict);
         assert!(policy.block_cloud_egress);
         assert_eq!(policy.retention_days, DEFAULT_RETENTION_DAYS);
-        assert_eq!(policy.enabled_detectors().len(), 10);
+        assert_eq!(policy.enabled_detectors().len(), Detector::ALL.len());
+        assert_eq!(policy.enabled_detectors().len(), 11);
         assert!(policy.actions.is_empty());
         assert_eq!(policy.sandbox_id, None);
+        // The DLP switches added with the review: off unless an operator says so.
+        assert!(!policy.allow_reveal);
+        assert!(!policy.keep_chats);
+        assert!(!policy.fail_closed);
+        assert_eq!(policy.chat_retention_days, DEFAULT_CHAT_RETENTION_DAYS);
+        assert_eq!(policy.max_inspect_bytes, DEFAULT_MAX_INSPECT_BYTES);
     }
 
     #[test]
@@ -992,5 +1261,138 @@ mod tests {
         assert_eq!(PrivacyMode::parse("paranoid"), None);
         assert_eq!(Action::parse(""), None);
         assert_eq!(IncidentAction::parse("ignored"), None);
+    }
+
+    #[test]
+    fn the_national_id_detector_round_trips_and_is_a_secret() {
+        assert_eq!(Detector::parse("national_ids"), Some(Detector::NationalIds));
+        assert_eq!(Detector::NationalIds.as_str(), "national_ids");
+        assert_eq!(Detector::NationalIds.label(), "NATIONAL_IDS");
+        assert_eq!(
+            Detector::NationalIds.title(),
+            "National ID and tax numbers"
+        );
+        assert!(Detector::NationalIds.is_secret());
+        assert!(Detector::ALL.contains(&Detector::NationalIds));
+        // A detector that is not a secret may still be replaced.
+        assert!(!Detector::EmailAddresses.is_secret());
+    }
+
+    #[test]
+    fn every_detector_has_a_title() {
+        for detector in Detector::ALL {
+            assert!(!detector.title().trim().is_empty(), "{}", detector.as_str());
+        }
+    }
+
+    #[test]
+    fn an_allow_on_a_secret_detector_is_refused_with_a_sentence() {
+        for detector in [
+            Detector::Credentials,
+            Detector::ApiKeys,
+            Detector::CreditCards,
+            Detector::Iban,
+            Detector::NationalIds,
+        ] {
+            let mut update = PrivacyUpdate::default();
+            update.actions.insert(detector, Action::Allow);
+            let message = update.validate().unwrap_err();
+            assert_eq!(
+                message,
+                "A secret detector cannot be set to allow; use the allowlist for single values."
+            );
+        }
+        // The same allow on a non-secret detector is a legitimate policy.
+        let mut update = PrivacyUpdate::default();
+        update.actions.insert(Detector::ApiKeys, Action::Block);
+        update.actions.insert(Detector::EmailAddresses, Action::Allow);
+        assert!(update.validate().is_ok());
+    }
+
+    #[test]
+    fn the_content_cap_and_the_chat_retention_are_bounded() {
+        let update = PrivacyUpdate {
+            max_inspect_bytes: MIN_INSPECT_BYTES - 1,
+            ..PrivacyUpdate::default()
+        };
+        assert!(update.validate().unwrap_err().contains("max_inspect_bytes"));
+
+        let update = PrivacyUpdate {
+            max_inspect_bytes: MAX_INSPECT_BYTES + 1,
+            ..PrivacyUpdate::default()
+        };
+        assert!(update.validate().is_err());
+
+        let update = PrivacyUpdate {
+            chat_retention_days: 0,
+            ..PrivacyUpdate::default()
+        };
+        assert!(update.validate().unwrap_err().contains("chat_retention_days"));
+
+        let update = PrivacyUpdate {
+            max_inspect_bytes: MIN_INSPECT_BYTES,
+            chat_retention_days: 3650,
+            ..PrivacyUpdate::default()
+        };
+        assert!(update.validate().is_ok());
+    }
+
+    #[test]
+    fn the_organisation_layer_fills_what_it_names() {
+        let layer = serde_json::json!({
+            "mode": "review",
+            "detectors": ["email_addresses", "national_ids"],
+            "actions": { "email_addresses": "redact" },
+            "retention_days": 7,
+            "allow_reveal": true,
+        });
+        let settings = PrivacySettings::from_layer_json(&layer);
+        assert_eq!(settings.mode, PrivacyMode::Review);
+        assert_eq!(
+            settings.detectors,
+            vec![Detector::EmailAddresses, Detector::NationalIds]
+        );
+        assert_eq!(
+            settings.action_for(Detector::EmailAddresses),
+            Action::Redact
+        );
+        assert_eq!(settings.retention_days, 7);
+        assert!(settings.allow_reveal);
+        // What the layer does not name stays at the strict default.
+        assert!(settings.block_cloud_egress);
+        assert!(!settings.keep_chats);
+        assert!(!settings.fail_closed);
+        assert_eq!(settings.max_inspect_bytes, DEFAULT_MAX_INSPECT_BYTES);
+        assert_eq!(settings.sandbox_id, None);
+
+        // An unreadable baseline is the strict default, never a wider policy.
+        let empty = PrivacySettings::from_layer_json(&serde_json::json!({}));
+        assert_eq!(empty.mode, PrivacyMode::Strict);
+        assert_eq!(empty.enabled_detectors().len(), Detector::ALL.len());
+        let broken = PrivacySettings::from_layer_json(&serde_json::json!({
+            "mode": "loud",
+            "detectors": ["no_such_detector"],
+            "actions": "not an object",
+        }));
+        assert_eq!(broken.mode, PrivacyMode::Strict);
+        assert!(broken.enabled_detectors().len() == Detector::ALL.len());
+        assert!(broken.actions.is_empty());
+    }
+
+    #[test]
+    fn a_replacement_never_carries_the_value() {
+        let policy = settings(PrivacyMode::Strict);
+        for (detector, value) in [
+            (Detector::EmailAddresses, "ada@example.com"),
+            (Detector::CreditCards, "4111111111111111"),
+            (Detector::NationalIds, "123-45-6789"),
+            (Detector::ApiKeys, "sk-live-0123456789abcdef"),
+        ] {
+            let outcome = apply(&policy, &[marked(detector, value, "abc123")], value);
+            let decision = &outcome.decisions[0];
+            assert!(!decision.replacement().contains(value), "{detector:?}");
+            assert!(decision.replacement().chars().count() <= 300);
+            assert!(!outcome.transformed.contains(value));
+        }
     }
 }
