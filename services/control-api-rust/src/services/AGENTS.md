@@ -90,7 +90,7 @@ that push (ADR 0053).
 | `inventory_service.rs` | Snapshot storage and age, the allow-list that keeps a value out, never an environment value |
 | `access_service.rs` | SSH key pair as a file with a locator, port pool, sessions; pushes the port set and key to the runner and records what it opened |
 | `stack_topology_service.rs` | Reads the facts for the stack diagram (timeouts, degrade to unknown) and the appliance components |
-| `mcp_service.rs` | Registry validation, attachments, discovery from inside the sandbox, and the agent-config rewrite an attach/detach triggers |
+| `mcp_service.rs` | Registry validation, attachments, discovery from inside the sandbox (HTTP and stdio), health checks, and the agent-config rewrite an attach/detach triggers |
 | `media_service.rs` | Media settings, the effective model per sandbox, the provider call, renders and their assets |
 | `persist_service.rs` | Persistent roots: derived host paths, mounts, the one-read-write rule, honest usage |
 | `terminal_service.rs` | The browser terminal: permission, the four-per-sandbox and twenty-per-user limits, the idle clock, the session row and its two audit events, and the stored tab list a reload reopens (`feat/terminal`) |
@@ -260,10 +260,19 @@ the signatures.
    egress hole with a friendly name (ADR 0026).
 2. **A failed discovery is an attachment state, not a 5xx.** The row becomes
    `status=error` with `last_error`, and the response is the row. Request errors
-   stay request errors: unknown sandbox 404, stopped sandbox 409, `stdio` server
-   422. Returning 5xx would leave the row claiming the previous, optimistic
-   state, which is the failure mode the column exists to prevent.
-3. **Transport is validated as a pair with endpoint/command.** A `stdio` server
+   stay request errors: unknown sandbox 404, stopped sandbox 409. Returning 5xx
+   would leave the row claiming the previous, optimistic state, which is the
+   failure mode the column exists to prevent.
+3. **A `stdio` server is discovered by running it, not by asking it.** It has no
+   endpoint, so `discover_stdio` starts the registry command inside the sandbox
+   through `exec` and reads the two answers plus stderr. The command and its
+   arguments arrive as positional parameters of the probe script (`"$@"`), never
+   spliced into its text. `parse_stdio_probe` reads the stream and
+   `extra_probe` adds a per-server readiness check (a browser server is not
+   "connected" while its DevTools port is closed). A connected stdio server is
+   re-checked every 10 minutes and a failed one every 2, at most two per pass,
+   because a check starts a process.
+4. **Transport is validated as a pair with endpoint/command.** A `stdio` server
    with an endpoint, an `http` server without one, or a stdio server claiming
    `oauth` is a 422 naming the combination. The database CHECK constraints agree,
    but they cannot produce a sentence a user can act on.
@@ -276,7 +285,9 @@ The probe speaks the `2025-06-18` handshake (`initialize`, then `tools/list`).
 A server that only offers the stateless `2026-07-28` discovery is recorded as an
 error naming its refusal; it is not silently retried with a second protocol,
 because two handshakes would make "discovery failed" ambiguous. Extend the probe
-when there is a server that needs it, not before.
+when there is a server that needs it, not before. The stdio probe sends the same
+three messages on the process's stdin and waits eight seconds for the answers;
+its stderr tail is what explains a refusal, redacted and cut to 300 characters.
 
 ## The catalogue and templates
 
