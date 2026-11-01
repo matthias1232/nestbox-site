@@ -2819,6 +2819,15 @@ pub async fn recreate_in_place(
     let cpu_limit = sandbox.spec.get("cpu_limit").and_then(|value| value.as_f64()).unwrap_or(1.0);
     let pids_limit = sandbox.spec.get("pids_limit").and_then(|value| value.as_i64()).unwrap_or(256);
     let gpu_count = sandbox.spec.get("gpu_count").and_then(|value| value.as_u64()).unwrap_or(0) as u32;
+    // A recipe recreate reproduces the container the row describes, so the figures
+    // `set_resources` stored travel with it: Docker fixes them when the container is created,
+    // and a move or a rebuild would otherwise quietly drop the reservation and the CPU weight.
+    let memory_reservation = sandbox
+        .spec
+        .get("memory_reservation")
+        .and_then(|value| value.as_str())
+        .map(str::to_string);
+    let cpu_shares = sandbox.spec.get("cpu_shares").and_then(|value| value.as_i64());
     let supervisor = reissue_supervisor_token(&mut scope, &sandbox).await?;
     crate::store::postgres::audit::record(
         &mut scope,
@@ -2914,17 +2923,23 @@ pub async fn recreate_in_place(
         gpu_count,
         egress_mode: mode.as_str().to_string(),
         node_id: Some(node_id),
-        memory_reservation: None,
-        cpu_shares: None,
+        memory_reservation,
+        cpu_shares,
     };
     match ctx.runtime.create(spec).await {
         Ok(facts) => {
             let health = crate::services::sandbox_service::health_from_runtime(&facts);
             let settled = settle(ctx, sandbox, SandboxStatus::Running, health).await?;
+            // The container is new to the supervisor and has never seen the policy; forget the
+            // cached fingerprint so the next reconcile pass pushes it again.
+            crate::services::policy_service::forget_pushed_policy(settled.id);
             // Every agent the recipe holds gets its files written again, so a container created on
             // another node starts with the same configuration, MCP attachments included. Best
             // effort, as for any sandbox: a failure is logged, not fatal.
             let mut packs: Vec<String> = recipe.agents.iter().map(|agent| agent.pack_key.clone()).collect();
+            // Sort before dedup: a recipe may name the same agent twice with another one in
+            // between, and `dedup` alone only drops neighbours.
+            packs.sort();
             packs.dedup();
             for pack in packs {
                 if let Err(error) = crate::services::sandbox_service::reconfigure_pack(ctx, principal, settled.id, Some(&pack)).await {

@@ -4,6 +4,9 @@
 //! outbound request from one sandbox may proceed. It is here rather than in the
 //! proxy so there is one rule set, not two (ADR 0001, 0013, 0022).
 
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
 use chrono::Utc;
 use uuid::Uuid;
 
@@ -1818,6 +1821,39 @@ async fn attached_mcp_rules(
     Ok(crate::domain::policy::rules_from_mcp(&servers, sandbox_id, environment_id))
 }
 
+/// The fingerprint of the policy last pushed to each sandbox's supervisor.
+///
+/// Kept in memory only: it is an optimisation, and losing it costs one
+/// idempotent `policy set`.
+static PUSHED_POLICIES: OnceLock<Mutex<HashMap<Uuid, String>>> = OnceLock::new();
+
+/// The fingerprint cache, initialised on first use.
+fn pushed_policies() -> &'static Mutex<HashMap<Uuid, String>> {
+    PUSHED_POLICIES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Forget the fingerprint cached for one sandbox, so the next reconcile pass
+/// pushes its policy again.
+///
+/// A container created again - a recreate, an in-place recipe rebuild, or the
+/// cutover of a move - is a new sandbox in the supervisor, which has never seen
+/// the old policy. The compiled rules did not change, so without this the cache
+/// would skip the push and the new container would run with the default policy.
+pub fn forget_pushed_policy(sandbox_id: Uuid) {
+    // A poisoned lock only costs the optimisation; nothing else depends on it.
+    if let Ok(mut map) = pushed_policies().lock() {
+        map.remove(&sandbox_id);
+    }
+}
+
+/// Remember a pushed fingerprint, so a test can prove that forgetting it works.
+#[cfg(test)]
+fn remember_pushed_policy(sandbox_id: Uuid, fingerprint: &str) {
+    if let Ok(mut map) = pushed_policies().lock() {
+        map.insert(sandbox_id, fingerprint.to_string());
+    }
+}
+
 /// Push every OpenShell sandbox's compiled policy to its gateway when it changed.
 ///
 /// Called from the reconcile loop, so a rule, an attachment or a provider edited in
@@ -1825,10 +1861,7 @@ async fn attached_mcp_rules(
 /// re-sends everything once. The last pushed fingerprint is kept in memory only: it
 /// is an optimisation, and losing it costs one idempotent `policy set`.
 pub async fn sync_openshell_policies(ctx: &ServiceContext) -> Result<u64, ApiError> {
-    use std::collections::HashMap;
-    use std::sync::{Mutex, OnceLock};
-    static PUSHED: OnceLock<Mutex<HashMap<Uuid, String>>> = OnceLock::new();
-    let pushed = PUSHED.get_or_init(|| Mutex::new(HashMap::new()));
+    let pushed = pushed_policies();
 
     let facts = ctx
         .runtime
@@ -2066,4 +2099,37 @@ pub async fn copy_rules(
         }
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn forgetting_a_pushed_policy_makes_the_next_pass_push_it_again() {
+        let sandbox_id = Uuid::new_v4();
+        remember_pushed_policy(sandbox_id, "fingerprint");
+        assert!(pushed_policies()
+            .lock()
+            .map(|map| map.contains_key(&sandbox_id))
+            .unwrap_or(false));
+        forget_pushed_policy(sandbox_id);
+        assert!(!pushed_policies()
+            .lock()
+            .map(|map| map.contains_key(&sandbox_id))
+            .unwrap_or(false));
+    }
+
+    #[test]
+    fn forgetting_a_sandbox_leaves_the_others_cached() {
+        let kept = Uuid::new_v4();
+        let forgotten = Uuid::new_v4();
+        remember_pushed_policy(kept, "one");
+        remember_pushed_policy(forgotten, "two");
+        forget_pushed_policy(forgotten);
+        assert!(pushed_policies()
+            .lock()
+            .map(|map| map.get(&kept).map(String::as_str) == Some("one"))
+            .unwrap_or(false));
+    }
 }

@@ -355,3 +355,6 @@ that one line.
 `policy_service::sync_openshell_policies` pushes each sandbox's compiled policy and, while the rules
 are suspended (`off_allow_all`, or an open `all`/`openshell` window), the destinations it has been
 seen reaching, in audit mode: OpenShell logs them instead of blocking.
+`policy_service::forget_pushed_policy` drops a sandbox's cached fingerprint, so every path that
+creates its container again (`sandbox_service::recreate`, `builder_service::recreate_in_place`, the
+cutover and the rollback of `move_service`) gets the policy pushed on the next reconcile pass.
