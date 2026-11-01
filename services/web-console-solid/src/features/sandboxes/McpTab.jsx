@@ -1,9 +1,13 @@
-// MCP servers of this sandbox: what is attached, whether it answers, which tools
-// it offers, and the calls the proxy saw on the wire.
+// MCP servers of this sandbox: what is attached, whether it answers (and why
+// it does not), which tools it offers, and the calls the proxy saw on the wire.
+//
+// Every attachment can be checked on demand: "Check now" asks the server for
+// its tool list from inside the sandbox and records the answer, so a failure
+// shows its reason here instead of a status nobody can act on.
 import { For, Show, createSignal } from 'solid-js';
 import * as deck from '../../api/deck.js';
-import StatusBadge from '../../components/StatusBadge.jsx';
 import { usePolling } from '../../components/Poll.js';
+import { checkedAgo, statusView } from '../mcp/mcpHelp.js';
 
 export default function McpTab(props) {
   const id = () => props.sandbox.id;
@@ -11,6 +15,7 @@ export default function McpTab(props) {
   const [registry, setRegistry] = createSignal([]);
   const [calls, setCalls] = createSignal([]);
   const [choice, setChoice] = createSignal('');
+  const [checking, setChecking] = createSignal(null); // server key being checked
   const [error, setError] = createSignal(null);
   const [message, setMessage] = createSignal(null);
 
@@ -25,6 +30,25 @@ export default function McpTab(props) {
   }
   const free = () => registry().filter((s) => !attached().some((a) => a.server_key === s.key) && s.enabled !== false);
   const toolCount = (s) => (Array.isArray(s.tools) ? s.tools.length : 0);
+  const view = (s) => statusView(s, Date.now());
+
+  // Ask one server for its tool list and say what came back. The answer is the
+  // attachment itself, so the row shows the outcome even before the poll runs.
+  async function check(s) {
+    setChecking(s.server_key);
+    setError(null);
+    setMessage(null);
+    try {
+      const updated = await deck.mcpDiscover(id(), s.server_key);
+      const outcome = statusView(updated, Date.now());
+      setMessage(outcome.detail ? `${s.server_key}: ${outcome.label} — ${outcome.detail}` : `${s.server_key}: ${outcome.label}.`);
+      await poll.refresh();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setChecking(null);
+    }
+  }
 
   return (
     <section class="tab-panel">
@@ -35,22 +59,25 @@ export default function McpTab(props) {
           <option value="">attach a server…</option>
           <For each={free()}>{(s) => <option value={s.key}>{s.name} ({s.transport})</option>}</For>
         </select>
-        <button class="primary tiny" disabled={!choice()} onClick={() => run(() => deck.mcpAttach(id(), choice()), 'Attached. Run “Discover tools” to read what it offers.')}>Attach</button>
+        <button class="primary tiny" disabled={!choice()} onClick={() => run(() => deck.mcpAttach(id(), choice()), 'Attached. Nestbox checks it within two minutes, or press “Check now”.')}>Attach</button>
       </div>
 
       <Show when={attached().length} fallback={<p class="muted">No MCP server is attached to this sandbox.</p>}>
         <div class="table-scroll"><table>
-          <thead><tr><th>Server</th><th>Status</th><th>Tools</th><th>Last seen</th><th /></tr></thead>
+          <thead><tr><th>Server</th><th>Status</th><th>Tools</th><th>Last checked</th><th /></tr></thead>
           <tbody>
             <For each={attached()}>
               {(s) => (
                 <tr>
-                  <td class="mono">{s.server_key}<Show when={s.last_error}><small class="muted block">{s.last_error}</small></Show></td>
-                  <td><StatusBadge status={s.enabled ? s.status : 'stopped'} label={s.enabled ? s.status : 'disabled'} /></td>
+                  <td class="mono">{s.server_key}</td>
+                  <td>
+                    <span class={`badge ${view(s).tone}`} title={view(s).detail || view(s).label}><i />{view(s).label}</span>
+                    <Show when={view(s).detail}><small class="muted block">{view(s).detail}</small></Show>
+                  </td>
                   <td class="small">{toolCount(s)}<Show when={toolCount(s)}><small class="muted block">{s.tools.slice(0, 6).map((t) => t.name).join(', ')}</small></Show></td>
-                  <td class="small">{s.last_seen_at ? String(s.last_seen_at).slice(0, 19) : '—'}</td>
+                  <td class="small">{checkedAgo(s.last_seen_at)}</td>
                   <td class="actions">
-                    <button class="tiny" onClick={() => run(() => deck.mcpDiscover(id(), s.server_key), 'Discovery finished.')}>Discover tools</button>
+                    <button class="tiny" disabled={s.enabled === false || checking() === s.server_key} onClick={() => check(s)}>{checking() === s.server_key ? 'Checking…' : 'Check now'}</button>
                     <button class="tiny" onClick={() => run(() => deck.mcpDetach(id(), s.server_key), 'Detached.')}>Detach</button>
                   </td>
                 </tr>

@@ -64,7 +64,12 @@ Add a row to this table and a route in `App.jsx`.
 
 | `audit/` | the environment-wide audit log |
 | `workbox/` | the end-user view of one sandbox and the list of my sandboxes |
+| `mcp/` | the MCP server registry, and how an attachment's status reads (`mcpHelp.js`) |
 
 `workbox` may import components from `features/sandboxes/` (`TerminalTab`, `DesktopTab`,
 `StackTopology`, `chats.js`): an explicit exception, because a second terminal and a second desktop
 would be a second truth.
+
+`features/sandboxes/McpTab.jsx` may import `statusView` and `checkedAgo` from
+`features/mcp/mcpHelp.js`: the sandbox tab and the registry page must read a status the same way,
+and a second copy of that logic would drift.
