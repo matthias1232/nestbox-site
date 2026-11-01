@@ -3,14 +3,15 @@
 // A server is defined once here and attached to the sandboxes that should use it. An HTTP
 // server is reached through the sandbox's supervisor, so each call is checked against policy
 // and logged; attaching it allows that one endpoint for that sandbox. A stdio server runs
-// inside the sandbox and cannot be observed, which the list says plainly.
+// inside the sandbox: its calls cross nothing and are not logged, but Nestbox starts it
+// briefly to check that it answers, and the sandbox's MCP tab shows that check.
 
 import { For, Show, createSignal, onMount } from 'solid-js';
 import * as api from '../../api/mcp.js';
 import * as sandboxApi from '../../api/sandboxes.js';
 import SandboxPicker from '../policies/SandboxPicker.jsx';
 import StatusBadge from '../../components/StatusBadge.jsx';
-import { MCP_HELP } from './mcpHelp.js';
+import { MCP_HELP, STDIO_CHECK_NOTE } from './mcpHelp.js';
 import '../../styles/sandbox-hierarchy.css';
 
 const blank = {
@@ -108,8 +109,9 @@ export default function McpPage(props) {
           <h1>MCP servers</h1>
           <p class="muted">
             Tool servers an agent can call. Define one here, attach it to the sandboxes that should use it.
-            Calls to an <b>http</b> server are checked and logged; a <b>stdio</b> server runs inside the
-            sandbox and cannot be observed.
+            Calls to an <b>http</b> server are checked and logged. A <b>stdio</b> server runs as a program
+            inside the sandbox, so its calls are not logged — Nestbox starts it briefly to check that it
+            answers, and the sandbox's MCP tab shows that check with its result and its reason.
           </p>
         </div>
       </header>
@@ -120,7 +122,7 @@ export default function McpPage(props) {
         <SandboxPicker
           title={`Attach “${attaching().name}” to sandboxes`}
           hint={attaching().transport === 'stdio'
-            ? 'A stdio server runs inside the sandbox; attaching records the choice and writes it to the agent configuration.'
+            ? 'A stdio server runs inside the sandbox; attaching records the choice and writes it to the agent configuration. Nestbox starts it briefly in the sandbox to check that it answers.'
             : `Each chosen sandbox may then reach ${attaching().endpoint || 'this server'} and nothing else because of it.`}
           sandboxes={sandboxes()} allowAll={false} confirmLabel="Attach" onConfirm={attachTo} onCancel={() => setAttaching(null)}
         />
@@ -136,14 +138,20 @@ export default function McpPage(props) {
                   <td><b>{server.name}</b><div class="muted small">{server.key}{server.description ? ` · ${server.description}` : ''}</div></td>
                   <td>
                     <span class={`runtime-tag ${server.transport === 'stdio' ? 'docker' : 'openshell'}`}
-                          title={server.transport === 'stdio' ? 'Runs inside the sandbox; not observable' : 'Crosses the boundary: checked and logged'}>
+                          title={server.transport === 'stdio' ? STDIO_CHECK_NOTE : 'Crosses the boundary: checked and logged'}>
                       {server.transport}
                     </span>
                   </td>
                   <td class="mono small">{server.endpoint || `${server.command || ''} ${(server.args || []).join(' ')}`}</td>
                   <td class="small">{server.auth_type}{server.env_slots?.length ? ` · ${server.env_slots.join(', ')}` : ''}</td>
                   <td class="small">{server.packs?.length ? server.packs.join(', ') : 'all'}</td>
-                  <td><StatusBadge status={server.enabled ? 'running' : 'stopped'} label={server.enabled ? 'enabled' : 'disabled'} /></td>
+                  <td>
+                    <StatusBadge status={server.enabled ? 'running' : 'stopped'} label={server.enabled ? 'enabled' : 'disabled'} />
+                    <Show when={server.enabled}
+                          fallback={<small class="muted block">Only listed: it cannot be attached.</small>}>
+                      <small class="muted block">Checked per sandbox, on that sandbox's MCP tab.</small>
+                    </Show>
+                  </td>
                   <td class="actions">
                     <button class="tiny" disabled={!server.enabled} onClick={() => setAttaching(server)}>Attach…</button>
                     <Show when={isAdmin()}>
