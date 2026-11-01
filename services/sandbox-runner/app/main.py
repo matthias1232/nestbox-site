@@ -166,6 +166,25 @@ DIRECT_NETWORK = os.getenv("NESTBOX_DIRECT_NETWORK", "nestbox-sandbox-direct")
 EGRESS_CA_HOST = os.getenv("NESTBOX_EGRESS_CA", "/run/egress/ca.crt")
 EGRESS_CA_TARGET = ca_bundle.EGRESS_CA_TARGET
 
+# The sandbox user's uid inside every image; the agent home must belong to it, or
+# the agent cannot write its login there (a bind mount Docker created as root).
+SANDBOX_UID = 1001
+SANDBOX_GID = 1001
+
+
+def prepare_agent_home(mounts: list) -> None:
+    """Create and hand over the mount points under /home/ before the container starts."""
+    for mount in mounts:
+        target = getattr(mount, "target", None) or (mount.get("target") if isinstance(mount, dict) else None)
+        source = getattr(mount, "source", None) or (mount.get("source") if isinstance(mount, dict) else None)
+        if not target or not source or not str(target).startswith("/home/"):
+            continue
+        try:
+            os.makedirs(source, exist_ok=True)
+            os.chown(source, SANDBOX_UID, SANDBOX_GID)
+        except OSError as error:  # a read-only or foreign mount must not stop the create
+            print(f"nestbox: could not prepare {source}: {error}", file=sys.stderr)
+
 
 
 class MountSpec(BaseModel):
@@ -696,6 +715,7 @@ def create_sandbox(body: SandboxRequest) -> dict[str, Any]:
     except NotFound:
         pass
     mounts = [validate_mount(m) for m in body.mounts]
+    prepare_agent_home(mounts)
     direct = body.egress_mode == "direct"
     if direct:
         # Before the container exists: `network=` with a name Docker does not
@@ -791,6 +811,7 @@ def create_openshell_sandbox(body: SandboxRequest) -> dict[str, Any]:
     except NotFound:
         pass
     mounts = [validate_mount(mount) for mount in body.mounts]
+    prepare_agent_home(mounts)
     # A mode that uses the proxy needs the node CA inside the sandbox, as on
     # Docker: every such mode, and only then, and only the public half plus the
     # bundle built from it.

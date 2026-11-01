@@ -2529,6 +2529,76 @@ pub async fn write_agent_files(
 /// Install the launcher where it is missing on running sandboxes; retried by the
 /// 60 s loop, at most every 10 minutes per sandbox (ADR 0059). Filled by package R04.
 pub async fn backfill_launchers(ctx: &ServiceContext) -> Result<u64, ApiError> {
-    let _ = ctx;
-    Ok(0)
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static CHECKED: OnceLock<Mutex<HashMap<Uuid, std::time::Instant>>> = OnceLock::new();
+    let checked = CHECKED.get_or_init(|| Mutex::new(HashMap::new()));
+
+    let environments: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM environments")
+        .fetch_all(&ctx.pool)
+        .await
+        .map_err(|error| ApiError::from(crate::error::StoreError::Database(error)))?;
+    let mut written = 0;
+    for environment_id in environments {
+        let running: Vec<(Uuid, String)> = {
+            let mut scope = TenantScope::begin(&ctx.pool, environment_id)
+                .await
+                .map_err(ApiError::from)?;
+            let rows = sqlx::query_as(
+                "SELECT id, name FROM sandboxes
+                  WHERE environment_id = $1 AND status = 'running'
+                  ORDER BY created_at",
+            )
+            .bind(environment_id)
+            .fetch_all(scope.connection())
+            .await
+            .map_err(|error| ApiError::from(crate::error::StoreError::Database(error)))?;
+            scope.commit().await.map_err(ApiError::from)?;
+            rows
+        };
+        for (sandbox_id, name) in running {
+            if !launcher_check_due(checked, sandbox_id) {
+                continue;
+            }
+            let probe = vec![
+                "sh".to_string(),
+                "-c".to_string(),
+                "test -x \"$HOME/.nestbox/bin/claude\"".to_string(),
+            ];
+            let missing = match ctx.runtime.exec(&name, &probe, 5).await {
+                Ok(result) => result.exit_code != Some(0),
+                Err(_) => false,
+            };
+            if !missing {
+                continue;
+            }
+            match write_agent_files(ctx, environment_id, sandbox_id).await {
+                Ok(_) => {
+                    written += 1;
+                    tracing::info!(sandbox = %name, "launcher installed on a running sandbox");
+                }
+                Err(error) => tracing::warn!(sandbox = %name, code = error.code.0, "launcher backfill failed"),
+            }
+        }
+    }
+    Ok(written)
+}
+
+/// Whether a sandbox is due for another look; at most every ten minutes, because
+/// each check costs one exec in the sandbox.
+fn launcher_check_due(
+    checked: &std::sync::Mutex<std::collections::HashMap<Uuid, std::time::Instant>>,
+    sandbox_id: Uuid,
+) -> bool {
+    let Ok(mut checked) = checked.lock() else {
+        return false;
+    };
+    let now = std::time::Instant::now();
+    match checked.get(&sandbox_id) {
+        Some(last) if now.duration_since(*last) < std::time::Duration::from_secs(600) => false,
+        _ => {
+            checked.insert(sandbox_id, now);
+            true
+        }
+    }
 }
