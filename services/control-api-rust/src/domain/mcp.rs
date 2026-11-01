@@ -234,6 +234,125 @@ pub fn parse_mcp_frame(body: &[u8]) -> Option<McpFrame> {
     })
 }
 
+// ---------------------------------------------------------------------------
+// Probing a stdio server
+// ---------------------------------------------------------------------------
+
+/// The shell script that performs a stdio server's MCP handshake in place.
+///
+/// A stdio server is a child process with no socket to knock on, so the only
+/// honest check is to start it exactly where the agent starts it and let it
+/// answer for itself. The script writes the two requests and the notification a
+/// client sends on startup, waits a moment for the answers, and prints them.
+///
+/// The command and its arguments arrive as positional parameters and are
+/// expanded as `"$@"`, never spliced into the text, so a registry entry cannot
+/// turn into shell syntax. Stdout is cut at 256 KiB and stderr is kept apart
+/// and echoed as `NESTBOX_ERR` lines, because that tail is usually the only
+/// witness to why a server refuses to start. The script prints no environment
+/// value, so a token in the environment never reaches the output.
+pub fn stdio_probe_script() -> &'static str {
+    r#"I='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"nestbox-check","version":"1"}}}'
+N='{"jsonrpc":"2.0","method":"notifications/initialized"}'
+L='{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+command -v "$1" >/dev/null 2>&1 || { echo "NESTBOX_MISSING $1"; exit 0; }
+(printf '%s\n%s\n%s\n' "$I" "$N" "$L"; sleep "${NB_WAIT:-8}") | timeout 25 "$@" 2>/tmp/nestbox-mcp-probe.err | head -c 262144
+echo; echo "NESTBOX_RC $?"; tail -c 400 /tmp/nestbox-mcp-probe.err | sed 's/^/NESTBOX_ERR /'; rm -f /tmp/nestbox-mcp-probe.err
+"#
+}
+
+/// What a stdio probe printed.
+///
+/// Kept separate from the HTTP probe's answer on purpose: a stdio server speaks
+/// JSON-RPC on its own stdin and stdout, so its output is a stream of answers
+/// with the server's startup noise mixed in, not one JSON document.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StdioProbe {
+    /// The command the sandbox does not have, when the shell said so.
+    pub missing: Option<String>,
+    /// `serverInfo.name` from the initialize answer.
+    pub server_name: Option<String>,
+    /// `result.tools` from the `tools/list` answer.
+    pub tools: Vec<serde_json::Value>,
+    /// The tail of the server's stderr, as the probe's `NESTBOX_ERR` lines.
+    pub error_tail: String,
+}
+
+/// Read what a stdio probe printed.
+///
+/// Each line is classified rather than the whole text parsed: `NESTBOX_MISSING`
+/// and `NESTBOX_ERR` are the script's own markers, a JSON object is an answer
+/// from the server, and everything else is startup noise that says nothing
+/// about the handshake. The handshake is what the ids name: `1` is the
+/// initialize answer (the server's own name) and `2` is the tool list.
+pub fn parse_stdio_probe(output: &str) -> StdioProbe {
+    let mut probe = StdioProbe::default();
+    for line in output.lines() {
+        if let Some(rest) = line.strip_prefix("NESTBOX_MISSING ") {
+            probe.missing = Some(rest.trim().to_string());
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("NESTBOX_ERR ") {
+            if !probe.error_tail.is_empty() {
+                probe.error_tail.push('\n');
+            }
+            probe.error_tail.push_str(rest.trim_start());
+            continue;
+        }
+        let trimmed = line.trim();
+        if !trimmed.starts_with('{') {
+            continue;
+        }
+        let Ok(answer) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+            continue;
+        };
+        // An id may legally be a number or a string; both name the request.
+        let id = match answer.get("id") {
+            Some(serde_json::Value::Number(number)) => number.as_i64(),
+            Some(serde_json::Value::String(text)) => text.parse().ok(),
+            _ => None,
+        };
+        match id {
+            Some(1) => {
+                if let Some(name) = answer
+                    .pointer("/result/serverInfo/name")
+                    .and_then(|name| name.as_str())
+                {
+                    probe.server_name = Some(name.to_string());
+                }
+            }
+            Some(2) => {
+                if let Some(tools) = answer
+                    .pointer("/result/tools")
+                    .and_then(|tools| tools.as_array())
+                {
+                    probe.tools = tools.clone();
+                }
+            }
+            _ => {}
+        }
+    }
+    probe
+}
+
+/// A second, server-specific readiness check that runs in the same sandbox.
+///
+/// Some servers are only useful next to a local service: a browser server
+/// answers `tools/list` whether or not the browser is up, so a green
+/// "connected" would be a lie until the browser is reachable too. The pair is
+/// the command that decides it and the sentence to show when the check fails.
+/// `None` means the server has no such dependency.
+pub fn extra_probe(server_key: &str) -> Option<(&'static str, &'static str)> {
+    match server_key {
+        "chrome-browser" => Some((
+            "curl -s -m 3 -o /dev/null -w %{http_code} http://127.0.0.1:9222/json/version",
+            "Chrome is not running in this sandbox (DevTools port 9222 does not answer). \
+             Open the Desktop tab or recreate the sandbox.",
+        )),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -295,5 +414,51 @@ mod tests {
             enabled: true,
         };
         assert_eq!(server.host().as_deref(), Some("mcp.example.com"));
+    }
+
+    #[test]
+    fn a_stdio_answer_yields_the_server_name_and_the_tools() {
+        // Shortened from a real chrome-devtools-mcp run inside a sandbox.
+        let output = concat!(
+            r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"chrome-devtools-mcp","version":"1.9.0"}}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"new_page","description":"Open a page","inputSchema":{"type":"object"}},{"name":"take_screenshot","description":"A screenshot","inputSchema":{"type":"object"}}]}}"#,
+            "\nNESTBOX_RC 0\n",
+        );
+        let probe = parse_stdio_probe(output);
+        assert_eq!(probe.server_name.as_deref(), Some("chrome-devtools-mcp"));
+        assert_eq!(probe.tools.len(), 2);
+        assert_eq!(probe.tools[0]["name"], serde_json::json!("new_page"));
+        assert!(probe.missing.is_none());
+        assert!(probe.error_tail.is_empty());
+    }
+
+    #[test]
+    fn a_missing_command_is_reported_as_missing() {
+        let probe = parse_stdio_probe("NESTBOX_MISSING npx\n");
+        assert_eq!(probe.missing.as_deref(), Some("npx"));
+        assert!(probe.tools.is_empty());
+    }
+
+    #[test]
+    fn startup_noise_gives_no_tools_and_the_stderr_tail() {
+        let output = "\
+Error: Cannot find module '@modelcontextprotocol/server-filesystem'
+    at Module._resolveFilename (node:internal/modules/cjs/loader:1)
+NESTBOX_ERR node:internal/modules/cjs/loader:1077
+NESTBOX_ERR     throw err;
+NESTBOX_RC 0
+";
+        let probe = parse_stdio_probe(output);
+        assert!(probe.tools.is_empty());
+        assert!(probe.server_name.is_none());
+        assert!(probe.missing.is_none());
+        assert!(probe.error_tail.contains("throw err"));
+    }
+
+    #[test]
+    fn a_browser_server_has_an_extra_readiness_check() {
+        assert!(extra_probe("chrome-browser").is_some());
+        assert!(extra_probe("filesystem").is_none());
     }
 }

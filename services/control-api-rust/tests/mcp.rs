@@ -188,8 +188,8 @@ impl RuntimeAdapter for AnsweringRuntime {
         _timeout_seconds: u32,
     ) -> Result<ExecResult, RuntimeError> {
         assert!(
-            command.first().map(String::as_str) == Some("python3"),
-            "discovery must run the probe script, not a shell command"
+            matches!(command.first().map(String::as_str), Some("python3" | "sh")),
+            "discovery must run a probe inside the sandbox, not a command built from data"
         );
         assert!(
             name.starts_with("mcp-test-"),
@@ -585,13 +585,20 @@ async fn a_failed_discovery_is_recorded_with_a_redacted_reason() {
 }
 
 #[tokio::test]
-async fn discovery_of_a_stdio_server_is_refused_and_says_why() {
+async fn discovery_of_a_stdio_server_runs_the_handshake_inside_the_sandbox() {
     let Some(pool) = pool().await else {
         eprintln!("skipping: TEST_DATABASE_URL is not set");
         return;
     };
     let environment = environment_id(&pool).await;
-    let context = context(&pool, Arc::new(AnsweringRuntime::new("{}")));
+    // What the probe prints when the server starts and answers both requests.
+    let answer = concat!(
+        r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"testsrv","version":"1"}}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"read_file","description":"Read a file","inputSchema":{"type":"object"}}]}}"#,
+        "\nNESTBOX_RC 0\n",
+    );
+    let context = context(&pool, Arc::new(AnsweringRuntime::new(answer)));
     let admin = principal(environment, Role::Admin);
     let (sandbox_id, _) = insert_sandbox(&pool, environment, "running").await;
 
@@ -612,20 +619,17 @@ async fn discovery_of_a_stdio_server_is_refused_and_says_why() {
         .await
         .expect("attached");
 
-    let error = mcp_service::discover(&context, &admin, sandbox_id, &key)
+    let updated = mcp_service::discover(&context, &admin, sandbox_id, &key)
         .await
-        .expect_err("a stdio server cannot be discovered over HTTP");
-    assert_eq!(error.status, axum::http::StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(error.message.contains("stdio"));
+        .expect("a stdio server is discovered by running its handshake");
+    assert_eq!(updated.status, McpStatus::Connected);
+    assert_eq!(updated.tools[0]["name"], serde_json::json!("read_file"));
+    assert!(updated.last_error.is_none());
 
     let listed = mcp_service::sandbox_servers(&context, &admin, sandbox_id)
         .await
         .expect("listed");
-    assert_eq!(
-        listed[0].status,
-        McpStatus::Unknown,
-        "a refusal does not pretend discovery happened"
-    );
+    assert_eq!(listed[0].status, McpStatus::Connected);
 }
 
 #[tokio::test]

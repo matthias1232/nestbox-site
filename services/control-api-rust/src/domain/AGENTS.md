@@ -61,7 +61,7 @@ microseconds is that it has none.
 | `geography.rs` | Reading a country, an AS number, and an owner out of an RDAP record; pure |
 | `pack_access.rs` | A pack's words for its ports and SSH line, joined with what the runner reports is open; pure |
 | `stack_topology.rs` | The stack diagram in nine layers, arranged from facts; the status vocabulary |
-| `mcp.rs` | MCP server definition, sandbox attachment, tool call, JSON-RPC recognition |
+| `mcp.rs` | MCP server definition, sandbox attachment, tool call, JSON-RPC recognition, and the stdio probe script and answer parser |
 | `media.rs` | Media kind, target, the sandbox-over-environment rule, the allow-list refusal |
 | `agent_config.rs` | The startup files an agent gets (`settings.json`, `opencode.json`), the gateway environment, and the model-router base URLs; a granted model list beats a single profile model |
 

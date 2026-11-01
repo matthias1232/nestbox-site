@@ -24,8 +24,15 @@
 //! `last_error=<reason>`) and returned as a normal response. The row is what
 //! the caller asked to update; a 5xx would hide the reason and leave the row
 //! claiming the previous state. Request errors stay errors: an unknown sandbox
-//! is a 404, a stopped sandbox is a 409, and a `stdio` server is a 422 because
-//! there is no channel to it from here.
+//! is a 404 and a stopped sandbox is a 409.
+//!
+//! # A stdio server is asked where it lives
+//!
+//! A `stdio` server has no endpoint to POST to, but it is still an MCP server:
+//! [`discover`] hands the handshake to [`discover_stdio`], which starts the
+//! server's own command inside the sandbox through `exec` and reads the two
+//! answers plus the server's stderr. The status and the tool list are stored
+//! the same way, so the console reads one shape for both transports.
 //!
 //! # Credentials
 //!
@@ -38,7 +45,8 @@ use uuid::Uuid;
 
 use crate::domain::auth::{Permission, Principal};
 use crate::domain::mcp::{
-    McpAuth, McpServer, McpToolCall, McpTransport, SandboxMcpServer,
+    McpAuth, McpServer, McpToolCall, McpTransport, SandboxMcpServer, StdioProbe,
+    parse_stdio_probe, stdio_probe_script,
 };
 use crate::domain::sandbox::SandboxStatus;
 use crate::error::{ApiError, ErrorCode, StoreError};
@@ -445,14 +453,7 @@ pub async fn discover(
         ));
     }
     if !server.transport.visible_to_proxy() {
-        return Err(ApiError::unprocessable(
-            ErrorCode::CONFLICT,
-            format!(
-                "'{key}' is a {} server: it runs inside the container and has no HTTP endpoint \
-                 the control plane could ask. Start it in the sandbox instead.",
-                server.transport.as_str()
-            ),
-        ));
+        return discover_stdio(ctx, principal, &sandbox, &server, attachment.id).await;
     }
     let endpoint = server.endpoint.as_deref().ok_or_else(|| {
         ApiError::unprocessable(
@@ -507,6 +508,176 @@ pub async fn discover(
     .map_err(ApiError::from)?;
     scope.commit().await.map_err(ApiError::from)?;
     Ok(updated)
+}
+
+/// Seconds a stdio discovery may take.
+///
+/// The probe waits eight seconds for answers and the process itself is capped
+/// at 25, so 40 leaves room for a slow start without holding the runtime call.
+const STDIO_DISCOVERY_TIMEOUT_SECONDS: u32 = 40;
+
+/// The longest reason a failed stdio probe records.
+const STDIO_ERROR_CHARS: usize = 300;
+
+/// Discover a `stdio` server by running its own handshake inside the sandbox.
+///
+/// There is no endpoint to POST to: a stdio server is a child process, and the
+/// only place it can be started the way the agent starts it is inside the
+/// sandbox. So the probe is a small script that writes the three JSON-RPC
+/// messages a client writes on startup and prints the answers. The result goes
+/// through the same store calls as an HTTP discovery, so the console reads one
+/// shape for both transports.
+///
+/// A failed probe is a state (`status=error`, `last_error=<reason>`), not a
+/// 5xx: the row is what the caller asked to update, and a server that will not
+/// start is a fact worth showing.
+async fn discover_stdio(
+    ctx: &ServiceContext,
+    principal: &Principal,
+    sandbox: &crate::domain::sandbox::Sandbox,
+    server: &McpServer,
+    attachment_id: Uuid,
+) -> Result<SandboxMcpServer, ApiError> {
+    if sandbox.status != SandboxStatus::Running {
+        return Err(ApiError::conflict(
+            ErrorCode::SANDBOX_INVALID_STATE,
+            format!(
+                "Cannot discover through a sandbox that is '{}'.",
+                sandbox.status.as_str()
+            ),
+        ));
+    }
+    let command = server
+        .command
+        .as_deref()
+        .filter(|command| !command.is_empty())
+        .ok_or_else(|| {
+            ApiError::unprocessable(
+                ErrorCode::VALIDATION_FAILED,
+                format!(
+                    "'{}' has no command, so there is nothing to start in the sandbox.",
+                    server.key
+                ),
+            )
+        })?;
+
+    let argv = stdio_probe_command(command, &server.args);
+    let outcome = ctx
+        .runtime
+        .exec(&sandbox.name, &argv, STDIO_DISCOVERY_TIMEOUT_SECONDS)
+        .await;
+    let (reason, tools) = match outcome {
+        Err(error) => (Some(describe_runtime_error(&error)), None),
+        Ok(result) => {
+            let probe = parse_stdio_probe(&result.output);
+            if let Some(missing) = probe.missing {
+                (
+                    Some(format!(
+                        "The command {missing} is not installed in this sandbox's image."
+                    )),
+                    None,
+                )
+            } else if probe.tools.is_empty() && probe.server_name.is_none() {
+                // Nothing answered at all. A server that answered `initialize`
+                // and simply has no tools is honest and counts as connected.
+                (Some(stdio_failure_reason(&server.key, &probe, &result)), None)
+            } else {
+                match readiness_failure(ctx, &sandbox.name, &server.key).await {
+                    Some(reason) => (Some(reason), None),
+                    None => (None, Some(serde_json::Value::Array(probe.tools))),
+                }
+            }
+        }
+    };
+
+    let mut scope = TenantScope::begin_for(&ctx.pool, principal)
+        .await
+        .map_err(ApiError::from)?;
+    let updated = match (reason, tools) {
+        (None, Some(tools)) => {
+            store::mark_discovered(&mut scope, attachment_id, &tools, None).await
+        }
+        (Some(reason), _) => {
+            store::mark_discovery_failed(&mut scope, attachment_id, &reason).await
+        }
+        (None, None) => {
+            store::mark_discovery_failed(
+                &mut scope,
+                attachment_id,
+                "discovery returned no tool list",
+            )
+            .await
+        }
+    }
+    .map_err(ApiError::from)?;
+    scope.commit().await.map_err(ApiError::from)?;
+    Ok(updated)
+}
+
+/// The argv a stdio probe runs: the script, then the command and its arguments
+/// as positional parameters.
+///
+/// The command is never concatenated into the script text, so a registry entry
+/// cannot turn into shell syntax; the script reads them as `$1` and `"$@"`.
+fn stdio_probe_command(command: &str, args: &[String]) -> Vec<String> {
+    let mut argv = vec![
+        "sh".to_string(),
+        "-c".to_string(),
+        stdio_probe_script().to_string(),
+        "sh".to_string(),
+        command.to_string(),
+    ];
+    argv.extend(args.iter().cloned());
+    argv
+}
+
+/// Why a stdio probe got no answer at all, phrased for the attachment.
+///
+/// The server's own stderr is the only useful witness, so it wins over a
+/// generic sentence; it is redacted and shortened because a startup error can
+/// echo the environment it was given.
+fn stdio_failure_reason(
+    key: &str,
+    probe: &StdioProbe,
+    result: &crate::domain::runtime::ExecResult,
+) -> String {
+    let tail = probe.error_tail.trim();
+    let text = if tail.is_empty() {
+        let exit = result
+            .exit_code
+            .map(|code| code.to_string())
+            .unwrap_or_else(|| "unknown".to_string());
+        format!("'{key}' did not answer the MCP handshake (exit {exit}). Does it speak MCP over stdio?")
+    } else {
+        format!("'{key}' did not answer the MCP handshake: {tail}")
+    };
+    crate::security::redaction::redact(&text)
+        .chars()
+        .take(STDIO_ERROR_CHARS)
+        .collect()
+}
+
+/// Run a server's extra readiness check, if it has one.
+///
+/// Returns the sentence to record when the check fails. The command is a fixed
+/// constant from the domain, so no part of it comes from a request; it runs in
+/// the sandbox like everything else here.
+async fn readiness_failure(
+    ctx: &ServiceContext,
+    sandbox_name: &str,
+    server_key: &str,
+) -> Option<String> {
+    let (command, sentence) = crate::domain::mcp::extra_probe(server_key)?;
+    let argv = vec![
+        "sh".to_string(),
+        "-c".to_string(),
+        command.to_string(),
+    ];
+    match ctx.runtime.exec(sandbox_name, &argv, 10).await {
+        Ok(result) if result.output.trim() == "200" => None,
+        Ok(_) => Some(sentence.to_string()),
+        Err(error) => Some(describe_runtime_error(&error)),
+    }
 }
 
 /// The most recent calls for one sandbox, from the proxy's point of view.
@@ -1161,17 +1332,23 @@ mod tests {
     }
 }
 
-/// Check every attached HTTP MCP server on a running sandbox that is due, so "connected"
+/// Check every attached MCP server on a running sandbox that is due, so "connected"
 /// and "not running" are facts the console shows instead of something to click for.
 ///
-/// Called from the reconcile loop. A server that is not connected is retried every pass
-/// (about 30 s); a connected one is re-checked every 90 s. A stdio server runs inside the
-/// container and has nothing to ask, so it is left alone. At most a handful per pass, so a
-/// slow server cannot hold the loop. The control plane acts here for nobody, which is why
-/// the check runs as an admin of the environment it belongs to.
+/// Called from the reconcile loop. An HTTP server that is not connected is retried
+/// every pass (about 30 s); a connected one is re-checked every 90 s. A stdio server
+/// cannot be asked anything without starting its process, so it is due far less
+/// often: a connected one every 10 minutes, a failed one every 2 minutes, and at
+/// most two of them per environment per pass. At most a handful per pass in
+/// total, so a slow server cannot hold the loop. The control plane acts here for
+/// nobody, which is why the check runs as an admin of the environment it belongs
+/// to.
 pub async fn check_attached(ctx: &ServiceContext) -> Result<u64, ApiError> {
     use crate::domain::auth::{CredentialSource, Role};
     const PER_PASS: usize = 8;
+    // A stdio probe starts a process inside the sandbox; two per pass keep the
+    // reconcile loop responsive even when several were just attached.
+    const STDIO_PER_PASS: usize = 2;
     let environments: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM environments")
         .fetch_all(&ctx.pool)
         .await
@@ -1179,7 +1356,7 @@ pub async fn check_attached(ctx: &ServiceContext) -> Result<u64, ApiError> {
     let mut checked = 0;
     for environment_id in environments {
         let mut scope = TenantScope::begin(&ctx.pool, environment_id).await.map_err(ApiError::from)?;
-        let due: Vec<(Uuid, String)> = sqlx::query_as(
+        let mut due: Vec<(Uuid, String)> = sqlx::query_as(
             "SELECT a.sandbox_id, a.server_key
                FROM sandbox_mcp_servers a
                JOIN sandboxes s ON s.id = a.sandbox_id
@@ -1193,6 +1370,24 @@ pub async fn check_attached(ctx: &ServiceContext) -> Result<u64, ApiError> {
         .fetch_all(scope.connection())
         .await
         .map_err(|error| ApiError::from(StoreError::Database(error)))?;
+        // A stdio server is a process in the sandbox, not a request: the probe is
+        // worth it less often, and never at the rate of an HTTP check.
+        let stdio_due: Vec<(Uuid, String)> = sqlx::query_as(
+            "SELECT a.sandbox_id, a.server_key
+               FROM sandbox_mcp_servers a
+               JOIN sandboxes s ON s.id = a.sandbox_id
+               JOIN mcp_registry r ON r.key = a.server_key
+              WHERE s.status = 'running' AND a.enabled AND r.transport = 'stdio'
+                AND a.updated_at < now() - interval '25 seconds'
+                AND ((a.status = 'connected' AND a.updated_at < now() - interval '10 minutes')
+                  OR (a.status <> 'connected' AND a.updated_at < now() - interval '2 minutes'))
+              ORDER BY a.updated_at LIMIT $1",
+        )
+        .bind(STDIO_PER_PASS as i64)
+        .fetch_all(scope.connection())
+        .await
+        .map_err(|error| ApiError::from(StoreError::Database(error)))?;
+        due.extend(stdio_due);
         scope.commit().await.map_err(ApiError::from)?;
         let system = Principal {
             user_id: Uuid::nil(),
