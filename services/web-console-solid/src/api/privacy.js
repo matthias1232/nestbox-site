@@ -77,3 +77,7 @@ export function rescans(params = {}) {
 export function startRescan(body) {
   return request('privacy/rescans', { method: 'POST', body });
 }
+
+// Remove this sandbox's own policy so the environment (or organisation) applies again.
+export const clearSettings = (sandboxId) =>
+  request(`privacy/settings/${sandboxId}`, { method: 'DELETE' });

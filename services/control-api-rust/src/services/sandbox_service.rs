@@ -2514,6 +2514,15 @@ pub async fn write_agent_files(
         tracing::warn!(sandbox = %sandbox.name, code = error.code.0, "agent launcher not installed");
     }
     }
+    // The two routing hooks write `.nestbox/agent/<agent>.sh`: subscription mode
+    // through the accounting proxy (R03) and gateway mode through the model router
+    // (R05). Both are best effort; a missing file falls back to the direct default.
+    if let Err(error) = crate::services::agent_routing_service::apply_for(ctx, environment_id, sandbox_id).await {
+        tracing::warn!(sandbox = %sandbox.name, code = error.code.0, "subscription routing not written");
+    }
+    if let Err(error) = crate::services::model_routing_glue::apply_gateway(ctx, environment_id, sandbox_id).await {
+        tracing::warn!(sandbox = %sandbox.name, code = error.code.0, "gateway routing not written");
+    }
     Ok(written)
 }
 

@@ -223,7 +223,7 @@ export default function App() {
                 </>
               }
             >
-              <AdminCenter sandboxId={adminId()} onClose={closeAdmin} onFollow={openAdmin} />
+              <AdminCenter sandboxId={adminId()} onClose={closeAdmin} onFollow={openAdmin} initialTab={window.location.hash.slice(1) || undefined} />
             </Show>
               )}
             </Show>

@@ -165,6 +165,8 @@ function Workbox(props) {
           <AgentsCard sandboxId={props.id} control={summary()} onChanged={state.refresh} />
           <NetworkCard sandboxId={props.id} control={summary()} onChanged={state.refresh} />
           <ModelsCard sandboxId={props.id} control={summary()} />
+
+          <PrivacyCard sandboxId={props.sandboxId} control={summary()} />
         </div>
 
         <Show when={sandbox()}>

@@ -52,9 +52,9 @@ case "$agent" in
       fi
     fi ;;
 esac
+[ -f "$HOME/.nestbox/agent/$agent.sh" ] && . "$HOME/.nestbox/agent/$agent.sh"
 if [ "$mode" = subscription ]; then
-  [ -f "$HOME/.nestbox/agent/$agent.sh" ] && . "$HOME/.nestbox/agent/$agent.sh"
-  exec env -u ANTHROPIC_AUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_MODEL -u ANTHROPIC_SMALL_FAST_MODEL -u OPENAI_API_KEY -u OPENAI_MODEL ${NB_BASE_UNSET-"-u ANTHROPIC_BASE_URL -u OPENAI_BASE_URL -u OPENAI_API_BASE"} "$real" "$@"
+    exec env -u ANTHROPIC_AUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_MODEL -u ANTHROPIC_SMALL_FAST_MODEL -u OPENAI_API_KEY -u OPENAI_MODEL ${NB_BASE_UNSET-"-u ANTHROPIC_BASE_URL -u OPENAI_BASE_URL -u OPENAI_API_BASE"} "$real" "$@"
 fi
 exec "$real" "$@"
 "#;
