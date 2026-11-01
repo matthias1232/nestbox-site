@@ -10,7 +10,10 @@ CMD ["sleep", "infinity"]
 (install kind `desktop`). They are embedded in the generated Dockerfile and
 hashed into the image tag, so editing one produces a new image. The desktop is
 Xtigervnc + XFCE + Google Chrome (remote debugging on 127.0.0.1:9222) and the
-Chrome DevTools MCP server; nothing listens outside the container.
+Chrome DevTools MCP server; nothing listens outside the container. In a gateway
+sandbox Chrome needs `--no-zygote --disable-gpu`: its output goes to
+`~/.cache/nestbox-chrome.log` and a Chrome that keeps crashing backs off to one
+start per minute.
 
 ## claude-code/
 
