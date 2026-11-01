@@ -389,7 +389,8 @@ pub async fn delete_sandbox_policy(
 pub struct EgressModeRequest {
     /// `transparent`, `hybrid`, `forward_proxy`, `off_allow_all` or `direct`.
     pub mode: String,
-    /// Locator for the sandbox-scoped trust CA, when TLS is to be read.
+    /// Locator for a trust CA. Rejected with 422: the appliance CA is always
+    /// mounted, so a custom one cannot be honoured.
     #[serde(default)]
     pub trust_ca_ref: Option<String>,
     /// Switch back to the previous mode after this many minutes.
@@ -404,6 +405,14 @@ pub async fn put_egress_mode(
     Path(id): Path<Uuid>,
     Json(body): Json<EgressModeRequest>,
 ) -> Result<Json<crate::domain::policy::EgressModeSetting>, ApiError> {
+    // The appliance CA is mounted for every proxied mode, so a custom reference
+    // cannot be honoured. Refusing is the honest answer: silently ignoring it
+    // would let an operator believe their own CA is trusted.
+    if body.trust_ca_ref.is_some() {
+        return Err(ApiError::validation(
+            "Custom trust CAs are not supported; the appliance CA is always mounted.",
+        ));
+    }
     let mode = crate::domain::policy::EgressMode::parse(&body.mode).ok_or_else(|| {
         ApiError::validation(
             "An egress mode is transparent, hybrid, forward_proxy, off_allow_all or direct.",

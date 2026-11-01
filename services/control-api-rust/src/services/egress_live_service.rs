@@ -80,11 +80,14 @@ pub async fn apply(
         .unwrap_or(EgressMode::ForwardProxy);
 
     // `direct` is the one mode that changes how the container is attached to the
-    // network and which exit proxy it uses; that cannot be done live.
+    // network and which exit proxy it uses; that cannot be done live. The timer is
+    // computed before the branch so a switch into or out of `direct` keeps it.
     if mode == EgressMode::Direct || previous == EgressMode::Direct {
+        let (revert_at, revert_to) = revert_plan(previous, revert_after_minutes, Utc::now())
+            .map_err(ApiError::validation)?;
         scope.commit().await.map_err(ApiError::from)?;
         return super::policy_service::set_egress_mode_rebuilding(
-            ctx, principal, sandbox_id, mode, None,
+            ctx, principal, sandbox_id, mode, None, revert_at, revert_to,
         )
         .await;
     }

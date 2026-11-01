@@ -335,7 +335,7 @@ uses to find it.
 | `agent_auth_service` | which agent signs in how, how a change reaches a running agent, the sign-in rules that follow the mode, and the restart that waits for an idle agent |
 | `agent_launch_service` | the launcher, agentctl and env.sh written into a sandbox |
 | `agent_activity_service` | which tmux panes run an agent, and whether one is busy |
-| `egress_live_service` | switching a sandbox's proxy mode without a new container, the revert timer that switches it back (`revert_plan`, `revert_due`), and the `direct` exception that still rebuilds |
+| `egress_live_service` | switching a sandbox's proxy mode without a new container, the revert timer that switches it back (`revert_plan`, `revert_due`), and the `direct` exception that still rebuilds (with the timer, the audit and the live event carried into `set_egress_mode_rebuilding`) |
 | `agent_activity_service` | which tmux panes run an agent, whether one is busy, restarting a pane or a supervised agent, recent model traffic |
 | `egress_live_service` | switching a sandbox's proxy mode without a new container |
 | `presence_service` | who is connected to a sandbox now |
@@ -354,4 +354,7 @@ reinstall anything: the launcher reads `.nestbox/mode/<agent>` at start, and `wr
 that one line.
 `policy_service::sync_openshell_policies` pushes each sandbox's compiled policy and, while the rules
 are suspended (`off_allow_all`, or an open `all`/`openshell` window), the destinations it has been
-seen reaching, in audit mode: OpenShell logs them instead of blocking.
+seen reaching, in audit mode: OpenShell logs them instead of blocking. A host that was never reached
+before is therefore denied once; `policy_service::sync_openshell_soon` (called by
+`telemetry_service::pull_openshell_events` on such a denial, debounced per sandbox) pushes again
+after two seconds instead of leaving the request blocked until the next reconcile pass.

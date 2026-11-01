@@ -1119,6 +1119,16 @@ mod tests {
     }
 
     #[test]
+    fn only_a_denial_during_allow_all_is_worth_a_policy_push() {
+        assert!(should_resync("deny", true));
+        // A denial under a normal policy is the rule doing its job.
+        assert!(!should_resync("deny", false));
+        // An allowance never needs the policy rewritten.
+        assert!(!should_resync("allow", true));
+        assert!(!should_resync("audit", true));
+    }
+
+    #[test]
     fn a_missing_decision_is_read_as_a_deny() {
         // Defaulting to allow would turn a proxy that stopped sending the field
         // into a green traffic log.
@@ -1330,6 +1340,10 @@ pub async fn pull_openshell_events(ctx: &ServiceContext) -> Result<u64, ApiError
 
         let now = Utc::now();
         let mut prepared = Vec::new();
+        // Which verdict a sandbox got in this window, for the allow-all case below:
+        // a denial wins over an allowance, because it is the denial that a policy
+        // push can answer.
+        let mut verdicts: std::collections::HashMap<Uuid, String> = std::collections::HashMap::new();
         for event in &raw {
             let Some(sandbox_id) = event.get("sandbox").and_then(|v| v.as_str()).and_then(|name| ids.get(name)) else {
                 continue;
@@ -1343,6 +1357,12 @@ pub async fn pull_openshell_events(ctx: &ServiceContext) -> Result<u64, ApiError
             let port = event.get("port").and_then(|v| v.as_i64()).map(|p| p as i32);
             let decision = event.get("decision").and_then(|v| v.as_str()).unwrap_or("deny");
             let dns = event.get("kind").and_then(|v| v.as_str()) == Some("dns");
+            let entry = verdicts
+                .entry(*sandbox_id)
+                .or_insert_with(|| decision.to_string());
+            if decision == "deny" {
+                *entry = "deny".to_string();
+            }
             let reason = [
                 event.get("policy").and_then(|v| v.as_str()).map(|p| format!("policy {p}")),
                 event.get("reason").and_then(|v| v.as_str()).map(str::to_string),
@@ -1465,10 +1485,43 @@ pub async fn pull_openshell_events(ctx: &ServiceContext) -> Result<u64, ApiError
             for item in &prepared {
                 ctx.bus.publish(LiveEvent::Telemetry(item.live.clone()));
             }
+            // A sandbox in an allow-all phase is opened by a policy that lists the
+            // hosts it already reached, so the first contact with a new host is
+            // denied once. Those denials are the only ones a push can answer right
+            // away; every other denial is the operator's rule doing its job.
+            let mut needs_push = Vec::new();
+            if !verdicts.is_empty() {
+                let mut again = TenantScope::begin(&ctx.pool, environment_id)
+                    .await
+                    .map_err(ApiError::from)?;
+                for (sandbox_id, decision) in &verdicts {
+                    let allow_all = super::policy_service::rules_suspended(&mut again, *sandbox_id)
+                        .await
+                        .unwrap_or(false);
+                    if should_resync(decision, allow_all) {
+                        needs_push.push(*sandbox_id);
+                    }
+                }
+                again.commit().await.map_err(ApiError::from)?;
+            }
+            for sandbox_id in needs_push {
+                super::policy_service::sync_openshell_soon(ctx, sandbox_id);
+            }
         }
         stored_total += stored as u64;
     }
     Ok(stored_total)
+}
+
+
+/// Whether a stored verdict is the kind a policy push answers at once.
+///
+/// Only a denial from a sandbox that is currently allowed everything can be
+/// answered: its policy names hosts, and the denial names one it did not list yet.
+/// Every other denial is the operator's rule working as intended, and pushing the
+/// same policy again would change nothing.
+fn should_resync(decision: &str, allow_all: bool) -> bool {
+    decision == "deny" && allow_all
 }
 
 
