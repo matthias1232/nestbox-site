@@ -297,3 +297,131 @@ mod tests {
         assert_eq!(server.host().as_deref(), Some("mcp.example.com"));
     }
 }
+
+/// The script that asks a stdio MCP server inside a sandbox whether it answers.
+///
+/// `$1` is the command and the rest are its arguments, passed by the caller as
+/// positional parameters so nothing is spliced into the script. The server is
+/// started briefly, asked to initialise and to list its tools, and stopped by the
+/// closed pipe. Stdout carries the JSON lines; stderr is kept as the reason.
+pub fn stdio_probe_script() -> &'static str {
+    r#"command -v "$1" >/dev/null 2>&1 || { echo "NESTBOX_MISSING $1"; exit 0; }
+I='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"nestbox-check","version":"1"}}}'
+N='{"jsonrpc":"2.0","method":"notifications/initialized"}'
+L='{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+(printf '%s
+%s
+%s
+' "$I" "$N" "$L"; sleep 8) | timeout 25 "$@" 2>/tmp/nestbox-mcp-probe.err | head -c 262144
+echo
+tail -c 400 /tmp/nestbox-mcp-probe.err 2>/dev/null | sed 's/^/NESTBOX_ERR /'
+rm -f /tmp/nestbox-mcp-probe.err
+"#
+}
+
+/// What one stdio probe found.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct StdioProbe {
+    /// The command the image does not have, when that is why nothing answered.
+    pub missing: Option<String>,
+    /// The server's own name, from the initialise answer.
+    pub server_name: Option<String>,
+    /// The tools it lists; empty when it did not answer.
+    pub tools: Vec<serde_json::Value>,
+    /// The tail of its stderr, already redacted by the caller if needed.
+    pub error_tail: String,
+}
+
+/// Read the probe's output: JSON lines plus the `NESTBOX_*` markers.
+pub fn parse_stdio_probe(output: &str) -> StdioProbe {
+    let mut probe = StdioProbe::default();
+    for line in output.lines() {
+        if let Some(rest) = line.strip_prefix("NESTBOX_MISSING ") {
+            probe.missing = Some(rest.trim().to_string());
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("NESTBOX_ERR ") {
+            if !probe.error_tail.is_empty() {
+                probe.error_tail.push('\n');
+            }
+            probe.error_tail.push_str(rest.trim_end());
+            continue;
+        }
+        let trimmed = line.trim();
+        if !trimmed.starts_with('{') {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+            continue;
+        };
+        match value.get("id").and_then(|id| id.as_i64()) {
+            Some(1) => {
+                probe.server_name = value
+                    .pointer("/result/serverInfo/name")
+                    .and_then(|name| name.as_str())
+                    .map(str::to_string);
+            }
+            Some(2) => {
+                if let Some(tools) = value.pointer("/result/tools").and_then(|tools| tools.as_array()) {
+                    probe.tools = tools.clone();
+                }
+            }
+            _ => {}
+        }
+    }
+    probe
+}
+
+/// A server that needs something besides itself, checked after the handshake.
+///
+/// `chrome-browser` drives a Chrome that has to run in the same sandbox; tools
+/// that list fine but cannot reach a browser would fail on the first click.
+pub fn extra_probe(server_key: &str) -> Option<(&'static str, &'static str)> {
+    if server_key != "chrome-browser" {
+        return None;
+    }
+    Some((
+        "curl -s -m 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:9222/json/version",
+        "Chrome is not running in this sandbox (the DevTools port 9222 does not answer). Open the Desktop tab, or recreate the sandbox.",
+    ))
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use super::*;
+
+    const SAMPLE: &str = concat!(
+        "{\"result\":{\"protocolVersion\":\"2025-06-18\",\"serverInfo\":{\"name\":\"chrome_devtools\",\"version\":\"1.12.0\"}},\"jsonrpc\":\"2.0\",\"id\":1}\n",
+        "{\"result\":{\"tools\":[{\"name\":\"click\"},{\"name\":\"navigate_page\"}]},\"jsonrpc\":\"2.0\",\"id\":2}\n",
+        "NESTBOX_ERR [chrome-devtools-mcp] connected\n",
+    );
+
+    #[test]
+    fn a_probe_answer_names_the_server_and_its_tools() {
+        let probe = parse_stdio_probe(SAMPLE);
+        assert_eq!(probe.server_name.as_deref(), Some("chrome_devtools"));
+        assert_eq!(probe.tools.len(), 2);
+        assert!(probe.error_tail.contains("connected"));
+        assert!(probe.missing.is_none());
+    }
+
+    #[test]
+    fn a_missing_command_is_named() {
+        let probe = parse_stdio_probe("NESTBOX_MISSING npx\n");
+        assert_eq!(probe.missing.as_deref(), Some("npx"));
+        assert!(probe.tools.is_empty());
+    }
+
+    #[test]
+    fn garbage_is_not_tools() {
+        let probe = parse_stdio_probe("Error: could not start\n");
+        assert!(probe.tools.is_empty());
+        assert!(probe.server_name.is_none());
+    }
+
+    #[test]
+    fn chrome_needs_its_devtools_port() {
+        assert!(extra_probe("chrome-browser").is_some());
+        assert!(extra_probe("graphify").is_none());
+    }
+}

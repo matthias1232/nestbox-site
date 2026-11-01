@@ -585,7 +585,7 @@ async fn a_failed_discovery_is_recorded_with_a_redacted_reason() {
 }
 
 #[tokio::test]
-async fn discovery_of_a_stdio_server_is_refused_and_says_why() {
+async fn discovery_of_a_stdio_server_runs_the_probe_inside_the_sandbox() {
     let Some(pool) = pool().await else {
         eprintln!("skipping: TEST_DATABASE_URL is not set");
         return;
@@ -612,20 +612,17 @@ async fn discovery_of_a_stdio_server_is_refused_and_says_why() {
         .await
         .expect("attached");
 
-    let error = mcp_service::discover(&context, &admin, sandbox_id, &key)
+    // A stdio server is asked inside the sandbox now (ADR 0060). The answering
+    // runtime returns the probe's JSON, so the tools it lists become the status.
+    let discovered = mcp_service::discover(&context, &admin, sandbox_id, &key)
         .await
-        .expect_err("a stdio server cannot be discovered over HTTP");
-    assert_eq!(error.status, axum::http::StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(error.message.contains("stdio"));
+        .expect("a stdio server is checked by starting it in the sandbox");
+    assert_eq!(discovered.status, McpStatus::Connected);
 
     let listed = mcp_service::sandbox_servers(&context, &admin, sandbox_id)
         .await
         .expect("listed");
-    assert_eq!(
-        listed[0].status,
-        McpStatus::Unknown,
-        "a refusal does not pretend discovery happened"
-    );
+    assert_eq!(listed[0].status, McpStatus::Connected);
 }
 
 #[tokio::test]

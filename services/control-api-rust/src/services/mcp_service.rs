@@ -444,15 +444,11 @@ pub async fn discover(
             format!("'{key}' is attached but disabled for this sandbox."),
         ));
     }
+    // A stdio server runs inside the container. It has no endpoint to ask, but it
+    // can be started briefly and asked the same question the HTTP probe asks, so
+    // an operator sees "connected" instead of a permanent "unknown" (ADR 0060).
     if !server.transport.visible_to_proxy() {
-        return Err(ApiError::unprocessable(
-            ErrorCode::CONFLICT,
-            format!(
-                "'{key}' is a {} server: it runs inside the container and has no HTTP endpoint \
-                 the control plane could ask. Start it in the sandbox instead.",
-                server.transport.as_str()
-            ),
-        ));
+        return discover_stdio(ctx, principal, &sandbox, &attachment, &server, key).await;
     }
     let endpoint = server.endpoint.as_deref().ok_or_else(|| {
         ApiError::unprocessable(
@@ -502,6 +498,95 @@ pub async fn discover(
                 "discovery returned no tool list",
             )
             .await
+        }
+    }
+    .map_err(ApiError::from)?;
+    scope.commit().await.map_err(ApiError::from)?;
+    Ok(updated)
+}
+
+
+/// Ask a stdio server inside the sandbox whether it starts and lists tools.
+///
+/// The command and its arguments are registry data (admins only) and travel as
+/// positional parameters, so nothing is spliced into the script.
+async fn discover_stdio(
+    ctx: &ServiceContext,
+    principal: &Principal,
+    sandbox: &crate::domain::sandbox::Sandbox,
+    attachment: &crate::domain::mcp::SandboxMcpServer,
+    server: &crate::domain::mcp::McpServer,
+    key: &str,
+) -> Result<crate::domain::mcp::SandboxMcpServer, ApiError> {
+    if sandbox.status != SandboxStatus::Running {
+        return Err(ApiError::conflict(
+            ErrorCode::SANDBOX_INVALID_STATE,
+            format!("Cannot discover through a sandbox that is '{}'.", sandbox.status.as_str()),
+        ));
+    }
+    let command = server.command.clone().ok_or_else(|| {
+        ApiError::unprocessable(
+            ErrorCode::VALIDATION_FAILED,
+            format!("'{key}' has no command, so it cannot be started."),
+        )
+    })?;
+    let mut argv = vec![
+        "sh".to_string(),
+        "-c".to_string(),
+        crate::domain::mcp::stdio_probe_script().to_string(),
+        "sh".to_string(),
+        command,
+    ];
+    argv.extend(server.args.iter().cloned());
+    let outcome = ctx.runtime.exec(&sandbox.name, &argv, 40).await;
+
+    let (reason, tools) = match outcome {
+        Err(error) => (Some(describe_runtime_error(&error)), None),
+        Ok(result) => {
+            let probe = crate::domain::mcp::parse_stdio_probe(&result.output);
+            if let Some(missing) = probe.missing {
+                (
+                    Some(format!("The command '{missing}' is not installed in this sandbox's image.")),
+                    None,
+                )
+            } else if probe.tools.is_empty() {
+                let tail = crate::security::redaction::redact(&probe.error_tail);
+                let reason = if tail.trim().is_empty() {
+                    "The server did not answer its tool list.".to_string()
+                } else {
+                    format!("The server did not answer: {}", tail.chars().take(300).collect::<String>())
+                };
+                (Some(reason), None)
+            } else {
+                (None, Some(probe.tools))
+            }
+        }
+    };
+
+    // A server may list its tools and still lack what it drives (Chrome).
+    let (reason, tools) = match (reason, tools) {
+        (None, Some(tools)) => {
+            if let Some((probe, why)) = crate::domain::mcp::extra_probe(key) {
+                let check = vec!["sh".to_string(), "-c".to_string(), probe.to_string()];
+                match ctx.runtime.exec(&sandbox.name, &check, 10).await {
+                    Ok(result) if result.output.trim() == "200" => (None, Some(tools)),
+                    _ => (Some(why.to_string()), None),
+                }
+            } else {
+                (None, Some(tools))
+            }
+        }
+        other => other,
+    };
+
+    let mut scope = TenantScope::begin_for(&ctx.pool, principal)
+        .await
+        .map_err(ApiError::from)?;
+    let updated = match (reason, tools) {
+        (None, Some(tools)) => store::mark_discovered(&mut scope, attachment.id, &serde_json::Value::Array(tools), None).await,
+        (Some(reason), _) => store::mark_discovery_failed(&mut scope, attachment.id, &reason).await,
+        (None, None) => {
+            store::mark_discovery_failed(&mut scope, attachment.id, "discovery returned no tool list").await
         }
     }
     .map_err(ApiError::from)?;
@@ -1184,7 +1269,7 @@ pub async fn check_attached(ctx: &ServiceContext) -> Result<u64, ApiError> {
                FROM sandbox_mcp_servers a
                JOIN sandboxes s ON s.id = a.sandbox_id
                JOIN mcp_registry r ON r.key = a.server_key
-              WHERE s.status = 'running' AND a.enabled AND r.transport IN ('http', 'sse')
+              WHERE s.status = 'running' AND a.enabled
                 AND a.updated_at < now() - interval '25 seconds'
                 AND (a.status <> 'connected' OR a.updated_at < now() - interval '90 seconds')
               ORDER BY a.updated_at LIMIT $1",
