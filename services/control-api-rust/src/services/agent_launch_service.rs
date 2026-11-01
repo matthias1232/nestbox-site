@@ -53,9 +53,8 @@ case "$agent" in
     fi ;;
 esac
 if [ "$mode" = subscription ]; then
-  exec env -u ANTHROPIC_AUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_BASE_URL -u ANTHROPIC_MODEL \
-    -u ANTHROPIC_SMALL_FAST_MODEL -u OPENAI_API_KEY -u OPENAI_BASE_URL -u OPENAI_API_BASE \
-    -u OPENAI_MODEL "$real" "$@"
+  [ -f "$HOME/.nestbox/agent/$agent.sh" ] && . "$HOME/.nestbox/agent/$agent.sh"
+  exec env -u ANTHROPIC_AUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_MODEL -u ANTHROPIC_SMALL_FAST_MODEL -u OPENAI_API_KEY -u OPENAI_MODEL ${NB_BASE_UNSET-"-u ANTHROPIC_BASE_URL -u OPENAI_BASE_URL -u OPENAI_API_BASE"} "$real" "$@"
 fi
 exec "$real" "$@"
 "#;
@@ -124,9 +123,42 @@ mkdir -p "$HOME/.nestbox/mode"
 printf '%s\n' "$2" > "$HOME/.nestbox/mode/$1"
 "#;
 
+/// The script that writes one agent's environment file.
+///
+/// Through a `.new` file and a `mv`, for the same reason `install` does it: the
+/// launcher may source the file at any moment, and half a script is worse than an
+/// old one.
+const WRITE_AGENT_EXPORTS: &str = r#"set -eu
+mkdir -p "$HOME/.nestbox/agent"
+printf %s "$2" | base64 -d > "$HOME/.nestbox/agent/$1.sh.new"
+mv "$HOME/.nestbox/agent/$1.sh.new" "$HOME/.nestbox/agent/$1.sh"
+"#;
+
 /// Quote a value for a POSIX shell: wrap in single quotes, escape single quotes.
 fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+/// The text of one agent's `.nestbox/agent/<agent>.sh`.
+///
+/// The launcher sources it before it execs the agent, so this is where a
+/// subscription agent's base URL comes from. `unset_base` is the other half of
+/// the decision: with a base URL exported the launcher must leave it alone,
+/// without one it strips every model base URL, which is the direct connection.
+///
+/// The values are shell-quoted and never interpolated as code: a base URL is
+/// operator input from a deployment variable.
+fn render_agent_exports(exports: &BTreeMap<String, String>, unset_base: bool) -> String {
+    let mut out = String::from("# Written by Nestbox on every change; edit the console, not this file.\n");
+    for (key, value) in exports {
+        out.push_str(&format!("export {key}={}\n", shell_quote(value)));
+    }
+    if unset_base {
+        out.push_str("NB_BASE_UNSET='-u ANTHROPIC_BASE_URL -u OPENAI_BASE_URL -u OPENAI_API_BASE'\n");
+    } else {
+        out.push_str("NB_BASE_UNSET=''\n");
+    }
+    out
 }
 
 /// The text of `.nestbox/env.sh` for the given proxy environment.
@@ -233,6 +265,44 @@ pub async fn write_mode(
     }
 }
 
+/// Write one agent's environment file: the variables its exports name, and the
+/// line that tells the launcher which base URLs to strip.
+///
+/// This is how a sign-in mode's base URL reaches the agent without a new container
+/// and without a restart: the file is read by the launcher on the agent's next
+/// start. Callers are `agent_routing_service` (subscription through the accounting
+/// proxy) and the gateway glue (the model router's base URL).
+pub async fn write_agent_exports(
+    ctx: &ServiceContext,
+    sandbox_name: &str,
+    agent: AgentKind,
+    exports: &BTreeMap<String, String>,
+    unset_base: bool,
+) -> Result<(), ApiError> {
+    let content = render_agent_exports(exports, unset_base);
+    let command = vec![
+        "sh".to_string(),
+        "-c".to_string(),
+        WRITE_AGENT_EXPORTS.to_string(),
+        "sh".to_string(),
+        agent.as_str().to_string(),
+        base64::engine::general_purpose::STANDARD.encode(content),
+    ];
+    match ctx.runtime.exec(sandbox_name, &command, 15).await {
+        Ok(result) if result.exit_code == Some(0) => Ok(()),
+        Ok(result) => Err(ApiError::unavailable(
+            ErrorCode::NODE_RUNTIME_UNAVAILABLE,
+            format!(
+                "The environment of {} could not be written (exit {:?}): {}",
+                agent.as_str(),
+                result.exit_code,
+                result.output.chars().take(300).collect::<String>()
+            ),
+        )),
+        Err(error) => Err(ApiError::unavailable(ErrorCode::NODE_RUNTIME_UNAVAILABLE, error.to_string())),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,7 +360,34 @@ mod tests {
         assert!(parses(AGENTCTL, "agentctl"));
         assert!(parses(INSTALL, "install"));
         assert!(parses(WRITE_MODE, "write-mode"));
+        assert!(parses(WRITE_AGENT_EXPORTS, "write-agent-exports"));
         assert!(parses(&render_env_sh(&proxy_env()), "env.sh"));
+    }
+
+    #[test]
+    fn a_routed_agent_gets_its_base_url_and_keeps_it() {
+        let mut exports = BTreeMap::new();
+        exports.insert(
+            "ANTHROPIC_BASE_URL".to_string(),
+            "http://acc/s/t-abc/u/https/api.anthropic.com".to_string(),
+        );
+        let text = render_agent_exports(&exports, false);
+        assert!(text.contains("export ANTHROPIC_BASE_URL='http://acc/s/t-abc/u/https/api.anthropic.com'"));
+        assert!(text.contains("NB_BASE_UNSET=''"), "the base URL must not be stripped");
+        assert!(parses(&text, "agent-exports-routed"));
+    }
+
+    #[test]
+    fn a_direct_agent_strips_every_model_base_url() {
+        let text = render_agent_exports(&BTreeMap::new(), true);
+        assert!(text.contains("-u ANTHROPIC_BASE_URL -u OPENAI_BASE_URL -u OPENAI_API_BASE"));
+        assert!(parses(&text, "agent-exports-direct"));
+    }
+
+    #[test]
+    fn the_launcher_reads_the_agent_file_and_defaults_to_stripping() {
+        assert!(LAUNCHER.contains(".nestbox/agent/$agent.sh"));
+        assert!(LAUNCHER.contains("${NB_BASE_UNSET-\"-u ANTHROPIC_BASE_URL"));
     }
 
     #[test]

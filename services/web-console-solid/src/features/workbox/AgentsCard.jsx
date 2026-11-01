@@ -6,11 +6,18 @@
 // sessions alone. Nothing here decides which sessions are busy; that is the
 // runtime's answer, read out through `agents.js`.
 
-import { For, Show, createSignal } from 'solid-js';
+import { For, Show, createSignal, onMount } from 'solid-js';
 import ConfirmDialog from '../../components/ConfirmDialog.jsx';
 import Segmented from '../../components/Segmented.jsx';
+import Switch from '../../components/Switch.jsx';
 import * as agentAuth from '../../api/agentAuth.js';
+import * as agentRouting from '../../api/agentRouting.js';
 import { agentLabel, busyMessage, loginHint, loginLine, MODE_OPTIONS, modeLabel, sessionSummary } from './agents.js';
+
+// The label of the routing switch. One spelling only: the console, the docs and
+// the report all name the same three consequences.
+const ROUTING_LABEL =
+  'Route subscription traffic through Nestbox (usage, chat log and privacy filter; your own login is used unchanged)';
 
 export default function AgentsCard(props) {
   // The dialog that is open: { state, mode, restartOnly } or null.
@@ -19,6 +26,10 @@ export default function AgentsCard(props) {
   const [working, setWorking] = createSignal(null);
   // The last failure: { agent, message }.
   const [failure, setFailure] = createSignal(null);
+  // Whether subscription traffic goes through the accounting proxy.
+  const [routing, setRouting] = createSignal(true);
+  const [routingBusy, setRoutingBusy] = createSignal(false);
+  const [routingFailure, setRoutingFailure] = createSignal(null);
 
   const agents = () => props.control?.agents || [];
 
@@ -26,6 +37,32 @@ export default function AgentsCard(props) {
   function sandboxId() {
     const value = props.sandboxId;
     return typeof value === 'function' ? value() : value;
+  }
+
+  // The switch is per sandbox and lives outside the agent rows, so it is read
+  // once when the card appears. A failure leaves the default (on) visible and
+  // says so, instead of pretending the setting is known.
+  onMount(async () => {
+    try {
+      const value = await agentRouting.get(sandboxId());
+      setRouting(value?.subscription_via_accounting !== false);
+    } catch (error) {
+      setRoutingFailure(error?.message || 'The routing setting could not be read.');
+    }
+  });
+
+  async function chooseRouting(value) {
+    setRoutingBusy(true);
+    setRoutingFailure(null);
+    try {
+      const answer = await agentRouting.set(sandboxId(), value);
+      setRouting(answer?.subscription_via_accounting !== false);
+      props.onChanged?.();
+    } catch (error) {
+      setRoutingFailure(error?.message || 'The routing setting could not be changed.');
+    } finally {
+      setRoutingBusy(false);
+    }
   }
 
   function isWorking(state) {
@@ -140,6 +177,21 @@ export default function AgentsCard(props) {
             </div>
           )}
         </For>
+
+        <div>
+          <Switch
+            checked={routing()}
+            disabled={routingBusy()}
+            label={ROUTING_LABEL}
+            onChange={(value) => chooseRouting(value)}
+          />
+          <Show when={routingBusy()}>
+            <span class="muted small">Saving…</span>
+          </Show>
+          <Show when={routingFailure()}>
+            {(message) => <p class="error">{message()}</p>}
+          </Show>
+        </div>
       </Show>
 
       <Show when={pending()}>
