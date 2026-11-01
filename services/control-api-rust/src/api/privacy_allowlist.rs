@@ -1,52 +1,94 @@
 //! The allowlist: exempt one found value by its fingerprint (ADR 0062).
-//! Handlers parse and delegate. Filled by package P04.
+//!
+//! The handlers parse and delegate. Which permission is enough (an environment
+//! decision or a sandbox's own), what a valid fingerprint is, and who may allow
+//! a credential all live in `services::privacy_allowlist_service`, so the rule has
+//! one home rather than one per route.
+//!
+//! Nothing here ever returns a found value. A row carries a detector, a SHA-256
+//! fingerprint and a reason; the value itself is never stored, so it cannot be
+//! served back.
 
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::api::principal::Auth;
 use crate::error::ApiError;
+use crate::services::privacy_allowlist_service::{self, AllowRequest};
 use crate::state::AppState;
 
-/// The body of a new allowlist entry.
+/// Which sandbox's entries to list, or the environment's when omitted.
 #[derive(Debug, Deserialize)]
-pub struct AllowEntry {
-    /// This sandbox, or the whole environment.
+pub struct AllowlistQuery {
+    /// The sandbox whose entries apply; omitted means the whole environment.
     #[serde(default)]
     pub sandbox_id: Option<Uuid>,
-    pub detector: String,
-    /// SHA-256 of the value; the value itself is never sent.
-    pub value_fingerprint: String,
-    #[serde(default)]
-    pub destination: Option<String>,
-    pub reason: String,
-    #[serde(default)]
-    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
-/// The allowlist of the environment or one sandbox.
-pub async fn list(State(state): State<AppState>, auth: Auth) -> Result<Json<serde_json::Value>, ApiError> {
-    let _ = (state, auth);
-    Err(ApiError::not_implemented("privacy allowlist list"))
+/// The body of a one-click allow from an incident.
+#[derive(Debug, Deserialize)]
+pub struct AllowIncidentBody {
+    /// `sandbox` (the default) or `environment`.
+    #[serde(default = "sandbox_scope")]
+    pub scope: String,
+    /// How long the exemption lasts; omitted means for good.
+    #[serde(default)]
+    pub minutes: Option<i32>,
+}
+
+/// The default scope of a one-click allow: the sandbox the value appeared in.
+fn sandbox_scope() -> String {
+    "sandbox".to_string()
+}
+
+/// The entries that apply to one sandbox, or every entry of the environment.
+pub async fn list(
+    State(state): State<AppState>,
+    auth: Auth,
+    Query(query): Query<AllowlistQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let value =
+        privacy_allowlist_service::list(&state.services, &auth.principal, query.sandbox_id).await?;
+    Ok(Json(value))
 }
 
 /// Add an entry.
-pub async fn create(State(state): State<AppState>, auth: Auth, Json(_body): Json<AllowEntry>) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
-    let _ = (state, auth);
-    Err(ApiError::not_implemented("privacy allowlist create"))
+pub async fn create(
+    State(state): State<AppState>,
+    auth: Auth,
+    Json(body): Json<AllowRequest>,
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    let value = privacy_allowlist_service::create(&state.services, &auth.principal, body).await?;
+    Ok((StatusCode::CREATED, Json(value)))
 }
 
 /// Remove an entry.
-pub async fn remove(State(state): State<AppState>, auth: Auth, Path(id): Path<Uuid>) -> Result<StatusCode, ApiError> {
-    let _ = (state, auth, id);
-    Err(ApiError::not_implemented("privacy allowlist remove"))
+pub async fn remove(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    privacy_allowlist_service::remove(&state.services, &auth.principal, id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
-/// Allow the value of one incident.
-pub async fn allow_incident(State(state): State<AppState>, auth: Auth, Path(id): Path<Uuid>, Json(_body): Json<serde_json::Value>) -> Result<Json<serde_json::Value>, ApiError> {
-    let _ = (state, auth, id);
-    Err(ApiError::not_implemented("privacy allow from incident"))
+/// Allow the value of one incident, for its sandbox or for the environment.
+pub async fn allow_incident(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(id): Path<Uuid>,
+    Json(body): Json<AllowIncidentBody>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let value = privacy_allowlist_service::allow_incident(
+        &state.services,
+        &auth.principal,
+        id,
+        &body.scope,
+        body.minutes,
+    )
+    .await?;
+    Ok(Json(value))
 }

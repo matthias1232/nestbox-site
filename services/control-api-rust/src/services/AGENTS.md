@@ -346,6 +346,7 @@ uses to find it.
 | `node_connect_service` | joining a machine by address, tunnels, the egress lock |
 | `rule_bulk_service` | turning observation into rule drafts (one allow draft per denied or would-deny destination) |
 | `control_service` | the one summary the workbox and the admin list read |
+| `privacy_allowlist_service` | which found values are exempt (environment or one sandbox, for good or for a bounded time), who may say so, the one-click allow from an incident, and the unexpired pairs the inspection path hashes against |
 
 `agent_launch_service` installs the launcher with one `sh -c` per sandbox: the scripts arrive
 base64-encoded, so no shell quoting of the payload is needed, and every file is written beside its
