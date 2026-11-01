@@ -30,13 +30,6 @@ use uuid::Uuid;
 /// there. `#[path]` makes this the same file, not a copy; when the declaration
 /// moves to `mod.rs` this line goes away and the path shortens to
 /// `crate::domain::privacy_fake`.
-#[path = "privacy_fake.rs"]
-pub mod privacy_fake;
-
-/// The default retention of an incident, in days.
-///
-/// Kept next to the type so the built-in default and the column default in
-/// `0056_privacy_layer.sql` cannot drift.
 pub const DEFAULT_RETENTION_DAYS: i32 = 30;
 
 /// The default retention of a chat record, in days.
@@ -806,7 +799,7 @@ fn replacement_for(
     let text = match effective {
         Action::Redact => masked_value.to_string(),
         Action::Replace => {
-            let fake = crate::domain::privacy::privacy_fake::fake_for(
+            let fake = crate::domain::privacy_fake::fake_for(
                 detector.as_str(),
                 token,
                 original,
