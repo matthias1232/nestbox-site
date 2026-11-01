@@ -13,7 +13,8 @@ export DISPLAY=:1
 export HOME="${HOME:-/home/nestbox}"
 GEOMETRY="${NESTBOX_DESKTOP_GEOMETRY:-1440x900}"
 PROFILE="$HOME/.config/nestbox-chrome"
-mkdir -p "$HOME/.vnc" "$HOME/.config" "$PROFILE" "$HOME/.pki/nssdb"
+CHROME_LOG="$HOME/.cache/nestbox-chrome.log"
+mkdir -p "$HOME/.vnc" "$HOME/.config" "$HOME/.cache" "$PROFILE" "$HOME/.pki/nssdb"
 
 # A gateway sandbox's syscall filter refuses setuid(getuid()), which the X server
 # makes before it starts xkbcomp; this library answers "already that user" (see
@@ -44,14 +45,46 @@ if [ -r /run/secrets/egress-ca.crt ]; then
   certutil -d "sql:$HOME/.pki/nssdb" -A -t "C,," -n nestbox-egress -i /run/secrets/egress-ca.crt
 fi
 
+# Chrome's own output goes to this log instead of /dev/null: a crash is otherwise
+# invisible, and a Chrome that dies at once would restart every two seconds
+# forever. The log is appended to and cut back to its last lines once it grows
+# past a megabyte, so a long-lived desktop keeps a current log and cannot fill
+# the disk.
+CHROME_LOG_MAX_BYTES=1048576
+CHROME_LOG_KEEP_LINES=2000
+
+trim_chrome_log() {
+  if [ -f "$CHROME_LOG" ] && [ "$(wc -c <"$CHROME_LOG")" -gt "$CHROME_LOG_MAX_BYTES" ]; then
+    tail -n "$CHROME_LOG_KEEP_LINES" "$CHROME_LOG" >"$CHROME_LOG.tmp" && mv "$CHROME_LOG.tmp" "$CHROME_LOG"
+  fi
+}
+
+# Chrome is restarted when it exits (the supervisor stops the container when one
+# of its programs ends). A crash right after the start backs off 2, 4, 8 ... 60 s
+# so a Chrome that cannot run costs one line per minute instead of a busy loop;
+# a run that lasted over a minute resets the pause, because that Chrome worked.
 (
+  pause=2
   while true; do
+    trim_chrome_log
+    started=$(date +%s)
+    # A gateway sandbox's syscall filter forbids the zygote's namespace setup; without a zygote Chrome runs (measured 2026-11-01).
     google-chrome \
       --no-sandbox --disable-dev-shm-usage --no-first-run --no-default-browser-check \
       --disable-features=Translate --password-store=basic \
+      --no-zygote --disable-gpu \
       --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 \
-      --user-data-dir="$PROFILE" --start-maximized about:blank >/dev/null 2>&1
-    sleep 2
+      --user-data-dir="$PROFILE" --start-maximized about:blank >>"$CHROME_LOG" 2>&1
+    now=$(date +%s)
+    lived=$(( now - started ))
+    echo "nestbox-desktop: Chrome exited after $lived s (see ~/.cache/nestbox-chrome.log); next start in $pause s" >&2
+    sleep "$pause"
+    if [ "$lived" -lt 10 ]; then
+      pause=$(( pause * 2 ))
+      [ "$pause" -gt 60 ] && pause=60
+    elif [ "$lived" -gt 60 ]; then
+      pause=2
+    fi
   done
 ) &
 
