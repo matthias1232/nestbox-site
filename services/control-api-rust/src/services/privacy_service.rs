@@ -1594,3 +1594,9 @@ mod tests {
     }
 }
 
+/// Delete incidents older than each scope's `retention_days`; called by the hourly
+/// loop (ADR 0061). Filled by package P01.
+pub async fn apply_retention(ctx: &ServiceContext) -> Result<u64, ApiError> {
+    let _ = ctx;
+    Ok(0)
+}

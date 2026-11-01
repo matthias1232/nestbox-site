@@ -211,6 +211,44 @@ async fn main() {
         });
     }
 
+    // Review fixes: retention of incidents and chat records, re-scan jobs, and the
+    // launcher backfill. Each loop logs and keeps going; none of them may stop the server.
+    {
+        let services = state.services.clone();
+        tokio::spawn(async move {
+            loop {
+                if let Err(error) = nestbox_control_api::services::privacy_service::apply_retention(&services).await {
+                    tracing::debug!(code = error.code.0, "privacy retention skipped");
+                }
+                if let Err(error) = nestbox_control_api::services::chat_record_service::purge(&services).await {
+                    tracing::debug!(code = error.code.0, "chat record purge skipped");
+                }
+                if let Err(error) = nestbox_control_api::services::privacy_reveal_service::purge_expired(&services).await {
+                    tracing::debug!(code = error.code.0, "reveal purge skipped");
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+            }
+        });
+        let services = state.services.clone();
+        tokio::spawn(async move {
+            loop {
+                if let Err(error) = nestbox_control_api::services::privacy_rescan_service::run_queued(&services).await {
+                    tracing::debug!(code = error.code.0, "re-scan pass skipped");
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            }
+        });
+        let services = state.services.clone();
+        tokio::spawn(async move {
+            loop {
+                if let Err(error) = nestbox_control_api::services::sandbox_service::backfill_launchers(&services).await {
+                    tracing::debug!(code = error.code.0, "launcher backfill skipped");
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            }
+        });
+    }
+
     // The workbox's slow loops: finish an agent restart that waited for an idle
     // session, honour an egress mode's revert timer, keep warm models answering,
     // and follow each node's WireGuard tunnel.

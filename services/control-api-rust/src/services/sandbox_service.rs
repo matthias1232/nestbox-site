@@ -2513,3 +2513,10 @@ pub async fn write_agent_files(
     }
     Ok(written)
 }
+
+/// Install the launcher where it is missing on running sandboxes; retried by the
+/// 60 s loop, at most every 10 minutes per sandbox (ADR 0059). Filled by package R04.
+pub async fn backfill_launchers(ctx: &ServiceContext) -> Result<u64, ApiError> {
+    let _ = ctx;
+    Ok(0)
+}

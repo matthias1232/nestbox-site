@@ -62,6 +62,7 @@ Add a row to this table and a route in `App.jsx`.
 | `users/AccessSection.jsx` | Share a sandbox with one person; invitations |
 | `nodes/JoinNode.jsx` | Add a node |
 
+| `audit/` | the environment-wide audit log |
 | `workbox/` | the end-user view of one sandbox and the list of my sandboxes |
 
 `workbox` may import components from `features/sandboxes/` (`TerminalTab`, `DesktopTab`,

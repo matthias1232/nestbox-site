@@ -55,6 +55,7 @@ export const ROUTES = [
 
   { id: 'policies', label: 'Policies', group: 'security' },
   { id: 'privacy', label: 'Content privacy', group: 'security' },
+  { id: 'audit', label: 'Audit log', group: 'security', minRole: 'operator' },
   { id: 'master', label: 'Master control', group: 'security' },
   { id: 'proxies', label: 'Exit proxies', group: 'security' },
 

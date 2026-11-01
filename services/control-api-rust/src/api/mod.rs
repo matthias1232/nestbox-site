@@ -25,6 +25,23 @@ pub mod model_readiness;
 pub mod move_preflight;
 pub mod models;
 pub mod node_connect;
+pub mod agent_routing;
+pub mod chat_records;
+pub mod dns_decisions;
+pub mod live_agents;
+pub mod mcp_allowlist;
+pub mod mfa;
+pub mod node_role;
+pub mod policy_assistant;
+pub mod privacy_allowlist;
+pub mod privacy_org;
+pub mod privacy_report;
+pub mod privacy_reveal;
+pub mod privacy_rescan;
+pub mod role_bindings;
+pub mod rule_simulation;
+pub mod sandbox_limits;
+pub mod traffic_summary;
 pub mod node_join;
 pub mod nodes;
 pub mod oidc;
@@ -500,7 +517,35 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/nodes/{id}", get(nodes::get).delete(node_join::remove))
         .route("/api/v1/nodes/{id}/sandboxes", get(nodes::sandboxes))
         .route("/api/v1/nodes/{id}/display", put(nodes::update_display))
-        .route("/api/v1/nodes/{id}/probe", post(nodes::probe))
+        // Review fixes (ADR 0059-0064). Wave 0 wires every route; the packages fill them.
+        .route("/api/v1/sandboxes/{id}/agent-routing", get(agent_routing::get).put(agent_routing::put))
+        .route("/api/v1/sandboxes/{id}/blocked-names", get(dns_decisions::blocked_names).post(dns_decisions::allow_name))
+        .route("/api/v1/sandboxes/{id}/limits", get(sandbox_limits::get).put(sandbox_limits::put))
+        .route("/api/v1/sandboxes/{id}/chats", get(chat_records::list))
+        .route("/api/v1/sandboxes/{id}/chats/{chat}", get(chat_records::get))
+        .route("/api/v1/live/agents", get(live_agents::stream))
+        .route("/api/v1/live/agents/snapshot", get(live_agents::snapshot))
+        .route("/api/v1/internal/privacy/chat", post(chat_records::internal_record))
+        .route("/api/v1/privacy/settings/org", get(privacy_org::get).put(privacy_org::put))
+        .route("/api/v1/privacy/incidents/export", get(privacy_report::export))
+        .route("/api/v1/privacy/summary", get(privacy_report::summary))
+        .route("/api/v1/privacy/allowlist", get(privacy_allowlist::list).post(privacy_allowlist::create))
+        .route("/api/v1/privacy/allowlist/{id}", delete(privacy_allowlist::remove))
+        .route("/api/v1/privacy/incidents/{id}/allow", post(privacy_allowlist::allow_incident))
+        .route("/api/v1/privacy/incidents/{id}/reveal", post(privacy_reveal::reveal))
+        .route("/api/v1/privacy/rescans", get(privacy_rescan::list).post(privacy_rescan::start))
+        .route("/api/v1/traffic/summary", get(traffic_summary::summary))
+        .route("/api/v1/traffic/blocked-targets", get(traffic_summary::blocked_targets))
+        .route("/api/v1/rule-drafts/{id}/simulate", post(rule_simulation::simulate))
+        .route("/api/v1/policy-assistant/suggest", post(policy_assistant::suggest))
+        .route("/api/v1/auth/mfa/setup", post(mfa::setup))
+        .route("/api/v1/auth/mfa/verify", post(mfa::verify))
+        .route("/api/v1/auth/mfa/disable", post(mfa::disable))
+        .route("/api/v1/role-bindings", get(role_bindings::list).post(role_bindings::create))
+        .route("/api/v1/role-bindings/{id}", delete(role_bindings::remove))
+        .route("/api/v1/nodes/{id}/role", put(node_role::put))
+        .route("/api/v1/mcp-tool-allowlist", get(mcp_allowlist::get).put(mcp_allowlist::put))
+
         // A machine joined by address, its tunnel state, and how it reaches the internet.
         .route("/api/v1/nodes/connect", post(node_connect::connect))
         .route("/api/v1/nodes/tunnels", get(node_connect::tunnels))

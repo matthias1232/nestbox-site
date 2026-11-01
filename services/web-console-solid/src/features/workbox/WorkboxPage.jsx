@@ -17,6 +17,7 @@ import AgentsCard from './AgentsCard.jsx';
 import AllowAllBanner from './AllowAllBanner.jsx';
 import LiveChatsPanel from './LiveChatsPanel.jsx';
 import ModelsCard from './ModelsCard.jsx';
+import PrivacyCard from './PrivacyCard.jsx';
 import MoveDialog from './MoveDialog.jsx';
 import NetworkCard from './NetworkCard.jsx';
 import SessionsPanel from './SessionsPanel.jsx';
@@ -168,7 +169,7 @@ function Workbox(props) {
 
         <Show when={sandbox()}>
           <div class="wb-main">
-            <LiveChatsPanel sandbox={sandbox()} />
+            <LiveChatsPanel sandbox={sandbox()} control={control()} />
             <TopologyPanel sandbox={sandbox()} />
           </div>
 

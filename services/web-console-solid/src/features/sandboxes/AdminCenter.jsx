@@ -23,6 +23,8 @@ import * as api from '../../api/sandboxes.js';
 import DashboardTab from './DashboardTab.jsx';
 import TrafficTab from './TrafficTab.jsx';
 import McpTab from './McpTab.jsx';
+import PrivacyTab from './PrivacyTab.jsx';
+import AuditTab from './AuditTab.jsx';
 import TerminalTab from './TerminalTab.jsx';
 import AccessTab from './AccessTab.jsx';
 import MapTab from './MapTab.jsx';
@@ -44,6 +46,7 @@ const TABS = [
   { id: 'dashboard', label: 'Dashboard', component: DashboardTab },
   { id: 'traffic', label: 'Traffic', component: TrafficTab },
   { id: 'chats', label: 'Chats', component: ChatsTab },
+  { id: 'privacy', label: 'Privacy', component: PrivacyTab },
   { id: 'usage', label: 'Usage', component: UsageTab },
   { id: 'mcp', label: 'MCP', component: McpTab },
   { id: 'terminal', label: 'Terminal', component: TerminalTab },
@@ -58,6 +61,7 @@ const TABS = [
   { id: 'connections', label: 'Connections', component: ConnectionsTab },
   { id: 'commands', label: 'Commands', component: CommandsTab },
   { id: 'inventory', label: 'Inventory', component: InventoryTab },
+  { id: 'audit', label: 'Audit', component: AuditTab },
   { id: 'logs', label: 'Logs', component: LogsTab },
 ];
 

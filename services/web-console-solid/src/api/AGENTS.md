@@ -46,6 +46,8 @@ component never contains a URL.
 Add the function to the file of its resource. If the resource is new, add a file
 and a row to the table above.
 
+Review-fix modules: `agentRouting.js`, `chats.js`, `dnsDecisions.js`, `trafficSummary.js`, `limits.js`, `mfa.js`, `roleBindings.js`, `mcpAllowlist.js`; `privacy.js` grew the incident, allowlist, reveal, organisation and re-scan calls.
+
 Workbox modules: `control.js` (one summary per sandbox, one overview), `agentAuth.js`,
 `presence.js`, `modelGrants.js`, `nodesConnect.js`; `moves.js` gained `preflight` and
 `policies.js` gained `bulkDrafts` and the revert timer.

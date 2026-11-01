@@ -14,8 +14,8 @@ export function create(body) {
   return request('sandboxes', { method: 'POST', body });
 }
 
-export function act(id, action) {
-  return request(`sandboxes/${id}/actions`, { method: 'POST', body: { action } });
+export function act(id, action, reason = null) {
+  return request(`sandboxes/${id}/actions`, { method: 'POST', body: { action, reason } });
 }
 
 // Put a sandbox into a stack (parentId = its lead) or take it out (null).

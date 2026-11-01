@@ -38,6 +38,7 @@ import MovesPage from './features/moves/MovesPage.jsx';
 import ImagesPage from './features/images/ImagesPage.jsx';
 import TenantsPage from './features/tenants/TenantsPage.jsx';
 import ContextBar from './features/tenants/ContextBar.jsx';
+import AuditPage from './features/audit/AuditPage.jsx';
 import WorkboxPage from './features/workbox/WorkboxPage.jsx';
 import MyBoxesPage from './features/workbox/MyBoxesPage.jsx';
 import TerminalPopout from './features/workbox/TerminalPopout.jsx';
@@ -216,6 +217,7 @@ export default function App() {
                   <Show when={route() === 'master'}><MasterControlPage role={session.identity()?.role} /></Show>
                   <Show when={route() === 'live'}><LivePage /></Show>
                   <Show when={route() === 'usage'}><UsagePage /></Show>
+                  <Show when={route() === 'audit'}><AuditPage role={session.identity()?.role} /></Show>
                   <Show when={route() === 'logs'}><LogsPage role={session.identity()?.role} /></Show>
                   </Show>
                 </>
