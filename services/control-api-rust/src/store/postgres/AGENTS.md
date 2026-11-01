@@ -48,6 +48,7 @@ the codebase where SQL appears.
 | `persistent_roots.rs` | Persistent roots, mounts, and the agents inside a sandbox |
 | `recipes.rs` | Recipes, the build outcome, applying a template, and the link from a sandbox to its recipe |
 | `image_templates.rs` | Saved builder selections, their sharing rule and the one default per environment |
+| `privacy_allowlist.rs` | Allowlist entries: which (detector, fingerprint) pair is exempt for one sandbox or the environment, until when, and the unexpired pairs a sandbox inherits |
 | `audit.rs` | Append-only audit writes |
 | `traffic.rs` | Traffic rows for one sandbox and for a whole environment, window counts, map and live edges, one body read, MCP calls, effective rules, the two hashes behind "deployed", and the denied-or-would-deny decisions list |
 | `geography.rs` | `host_geography`: the cached country and AS per destination host (global table, pool not scope) |

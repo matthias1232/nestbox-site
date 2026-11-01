@@ -127,3 +127,12 @@ the invitation preview are public on purpose: the token in the path is the crede
 handler parses, authorises through `Auth`, and delegates; the two internal routes
 (`accounting/models/{sandbox}`, `node/egress-lock`) authenticate a service instead — `node/egress-lock`
 verifies the node token in the service, with the same check that guards the node package fetch.
+
+## Content privacy routes
+
+`privacy.rs` (settings, one inspect, incidents, purge), `privacy_report.rs` (export and summary),
+`privacy_allowlist.rs`, `privacy_reveal.rs` and `privacy_rescan.rs` carry DLP. The allowlist's
+handlers parse a body that names a detector and a fingerprint, never a value: an exemption is
+recognised by the hash the next inspection computes again. Which scope is enough (`PolicyWrite`
+for the environment, `SandboxPolicy` for one sandbox), who may allow a credential, and the audit
+and live-event write all live in the service.
