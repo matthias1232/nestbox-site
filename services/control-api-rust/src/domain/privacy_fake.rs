@@ -16,6 +16,11 @@ mod tests {
 
     #[test]
     fn secrets_are_never_faked() {
-        assert_eq!(fake_for("credentials", "", "pw"), "[REDACTED]");
+        // The exact spelling is this module's to choose (`[REDACTED-<DETECTOR>]`
+        // per its own documentation); what must hold for every caller is that
+        // a secret is marked and never invented.
+        let marked = fake_for("credentials", "", "pw");
+        assert!(marked.contains("REDACTED"), "{marked}");
+        assert!(!marked.contains("pw"), "{marked}");
     }
 }

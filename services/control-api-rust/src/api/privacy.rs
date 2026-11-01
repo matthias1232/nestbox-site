@@ -7,6 +7,7 @@
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -14,7 +15,7 @@ use uuid::Uuid;
 use crate::api::principal::Auth;
 use crate::domain::privacy::{Detector, PrivacySettings, PrivacyUpdate};
 use crate::error::ApiError;
-use crate::services::privacy_service::{self, InspectResult};
+use crate::services::privacy_service::{self, IncidentQuery, InspectInput, InspectResult};
 use crate::state::AppState;
 
 #[derive(Debug, Deserialize)]
@@ -44,7 +45,7 @@ fn catalog() -> Vec<DetectorView> {
         .iter()
         .map(|detector| DetectorView {
             key: detector.as_str().to_string(),
-            label: detector.label().to_string(),
+            label: detector.title().to_string(),
             default_action: detector.default_action().as_str().to_string(),
         })
         .collect()
@@ -115,36 +116,79 @@ pub async fn inspect(
 ) -> Result<Json<InspectResult>, ApiError> {
     let direction = privacy_service::Direction::parse(&body.direction)
         .ok_or_else(|| ApiError::validation("direction must be 'inbound' or 'outbound'."))?;
+    let mut input = InspectInput::new(body.sandbox_id, direction, &body.content);
+    input.destination = body.destination.as_deref();
     Ok(Json(
-        privacy_service::inspect(
-            &state.services,
-            &auth.principal,
-            body.sandbox_id,
-            direction,
-            &body.content,
-            body.destination.as_deref(),
-        )
-        .await?,
+        privacy_service::inspect(&state.services, &auth.principal, input).await?,
     ))
 }
 
-/// The recent incidents of one sandbox, newest first.
+/// The filters of the incident list, as the console sends them.
+///
+/// Every one is optional: the screen has a sandbox selector that starts empty,
+/// and the review's missing feature was the view across the environment.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct IncidentListQuery {
+    /// One sandbox, or the whole environment when absent.
+    #[serde(default)]
+    pub sandbox_id: Option<Uuid>,
+    /// A detector name.
+    #[serde(default)]
+    pub detector: Option<String>,
+    /// `blocked`, `replaced`, `redacted`, `allowed`, `would_block`,
+    /// `would_replace`, or a configured action name.
+    #[serde(default)]
+    pub action: Option<String>,
+    /// `filter`, `document` or `ai_rescan`.
+    #[serde(default)]
+    pub source: Option<String>,
+    /// Only this time and newer.
+    #[serde(default)]
+    pub from: Option<DateTime<Utc>>,
+    /// Only this time and older.
+    #[serde(default)]
+    pub to: Option<DateTime<Utc>>,
+    /// The cursor of the previous page.
+    #[serde(default)]
+    pub cursor: Option<String>,
+    /// Page size, at most 500.
+    #[serde(default)]
+    pub limit: Option<i64>,
+}
+
+impl IncidentListQuery {
+    /// The service-side filters, which is also where an unknown value becomes a
+    /// 422 rather than an empty page.
+    fn filter(&self) -> IncidentQuery {
+        IncidentQuery {
+            sandbox_id: self.sandbox_id,
+            detector: self.detector.clone(),
+            action: self.action.clone(),
+            source: self.source.clone(),
+            from: self.from,
+            to: self.to,
+        }
+    }
+}
+
+/// The incidents of one sandbox or the whole environment, filtered and paged.
 pub async fn get_incidents(
     State(state): State<AppState>,
     auth: Auth,
-    Query(scope): Query<ScopeQuery>,
+    Query(query): Query<IncidentListQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let sandbox_id = scope
-        .sandbox_id
-        .ok_or_else(|| ApiError::validation("sandbox_id is required."))?;
-    let items = privacy_service::list_incidents(
+    let page = privacy_service::incidents(
         &state.services,
         &auth.principal,
-        sandbox_id,
-        scope.limit.unwrap_or(50),
+        query.filter(),
+        query.cursor.clone(),
+        query.limit.unwrap_or(50),
     )
     .await?;
-    Ok(Json(serde_json::json!({ "items": items })))
+    Ok(Json(serde_json::json!({
+        "items": page.items,
+        "next_cursor": page.next_cursor,
+    })))
 }
 
 /// How many days of incidents to keep.
@@ -165,5 +209,11 @@ pub async fn purge(
     Json(body): Json<PurgeBody>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let removed = privacy_service::purge(&state.services, &auth.principal, body.days).await?;
-    Ok(Json(serde_json::json!({ "removed": removed, "older_than_days": body.days })))
+    // `scope` says what was purged: the environment, not one sandbox. The old
+    // page text claimed "only this sandbox", which was never true.
+    Ok(Json(serde_json::json!({
+        "removed": removed,
+        "older_than_days": body.days,
+        "scope": "environment",
+    })))
 }

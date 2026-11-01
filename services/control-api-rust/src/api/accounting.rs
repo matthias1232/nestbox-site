@@ -320,6 +320,31 @@ pub struct InspectBody {
     pub content: String,
     #[serde(default)]
     pub destination: Option<String>,
+    /// The proxy's request id for this call, so the incident matches a usage row.
+    #[serde(default)]
+    pub request_id: Option<String>,
+    /// The conversation or session the content belongs to.
+    #[serde(default)]
+    pub conversation: Option<String>,
+    /// Which part of a split body this call carries.
+    #[serde(default)]
+    pub chunk: Option<ChunkBody>,
+}
+
+/// One part of a body the proxy split because it was larger than the policy
+/// inspects.
+///
+/// Validated here so a caller that sends nonsense gets a 422 instead of writing
+/// incidents labelled with a part that does not exist. No column stores the
+/// index — an incident already names its request, and the proxy merges the
+/// answers itself — so a chunked inspection is one incident per part of one
+/// request id.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct ChunkBody {
+    /// The part, 0-based.
+    pub index: i32,
+    /// How many parts the body has.
+    pub total: i32,
 }
 
 /// The privacy decision the proxy acts on.
@@ -329,8 +354,37 @@ pub async fn inspect(
     Json(body): Json<InspectBody>,
 ) -> Result<Json<InspectResult>, ApiError> {
     authorised(&headers)?;
-    let environment = crate::services::media_service::bridge_environment(&state.services).await?;
-    let sandbox_id = sandbox_id_by_name(&state.services, environment, &body.sandbox).await?;
+    if let Some(chunk) = &body.chunk {
+        if chunk.total < 1 || chunk.index < 0 || chunk.index >= chunk.total {
+            return Err(ApiError::validation(
+                "chunk.index must be 0 or more and below chunk.total.",
+            ));
+        }
+        tracing::debug!(
+            index = chunk.index,
+            total = chunk.total,
+            "inspecting one chunk of a split body"
+        );
+    }
+    // The tenant comes from the sandbox, not from a default: the proxy is a
+    // system caller and has no environment of its own (ADR 0064). The bridge
+    // environment is the fallback for an install that has not migrated yet.
+    let (environment, sandbox_id) =
+        match crate::services::privacy_org_service::environment_of_sandbox(
+            &state.services,
+            &body.sandbox,
+        )
+        .await?
+        {
+            Some((environment, sandbox_id)) => (environment, sandbox_id),
+            None => {
+                let environment =
+                    crate::services::media_service::bridge_environment(&state.services).await?;
+                let sandbox_id =
+                    sandbox_id_by_name(&state.services, environment, &body.sandbox).await?;
+                (environment, sandbox_id)
+            }
+        };
     let direction = body
         .direction
         .as_deref()
@@ -346,16 +400,16 @@ pub async fn inspect(
         display_name: "accounting proxy".into(),
         via: CredentialSource::Token,
     };
+    let mut input = crate::services::privacy_service::InspectInput::new(
+        sandbox_id,
+        direction,
+        &body.content,
+    );
+    input.destination = body.destination.as_deref();
+    input.request_id = body.request_id.as_deref();
+    input.conversation = body.conversation.as_deref();
     Ok(Json(
-        privacy_service::inspect(
-            &state.services,
-            &system,
-            sandbox_id,
-            direction,
-            &body.content,
-            body.destination.as_deref(),
-        )
-        .await?,
+        privacy_service::inspect(&state.services, &system, input).await?,
     ))
 }
 

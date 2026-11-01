@@ -56,6 +56,7 @@ the codebase where SQL appears.
 | `login_rules.rs` | The per-sandbox `Sign-in (<agent>): <host>` rules that open an agent's own-account hosts: delete for a sandbox, insert one host, list the environments the restart loop walks |
 | `agent_activity.rs` | Whether a sandbox talked to a model in the last 30 seconds, from `telemetry_events` |
 | `model_grants.rs` | `model_grants`: list, one row, the grants that apply to a sandbox, insert, delete, the sandboxes a change reaches, and the owner/pack/status facts of one sandbox |
+| `privacy.rs` | Privacy settings per scope and the incidents they produced: insert with request/conversation/direction/configured-action/replacement, the filtered keyset list joined with the sandbox name, the summary counts, the admin purge, and the per-scope retention sweep |
 
 ## Reading the traffic log
 
