@@ -45,13 +45,34 @@ if [ -r /run/secrets/egress-ca.crt ]; then
 fi
 
 (
+  # Chrome's output goes to a file that a person can read: it used to go to
+  # /dev/null, and a sandbox where Chrome never started looked healthy.
+  CHROME_LOG="$HOME/.cache/nestbox-chrome.log"
+  mkdir -p "$(dirname "$CHROME_LOG")"
+  pause=2
   while true; do
+    started=$(date +%s)
+    # A gateway sandbox's syscall filter forbids the zygote's namespace setup
+    # ("credentials.cc: Operation not permitted"), so Chrome runs without a zygote
+    # and without a GPU process; measured on the appliance 2026-11-01 (ADR 0060).
     google-chrome \
-      --no-sandbox --disable-dev-shm-usage --no-first-run --no-default-browser-check \
+      --no-sandbox --no-zygote --disable-gpu --disable-dev-shm-usage \
+      --no-first-run --no-default-browser-check \
       --disable-features=Translate --password-store=basic \
       --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 \
-      --user-data-dir="$PROFILE" --start-maximized about:blank >/dev/null 2>&1
-    sleep 2
+      --user-data-dir="$PROFILE" --start-maximized about:blank >>"$CHROME_LOG" 2>&1
+    ran=$(( $(date +%s) - started ))
+    # Keep the log bounded; the last 2000 lines are enough to see a crash.
+    if [ -f "$CHROME_LOG" ] && [ "$(stat -c %s "$CHROME_LOG" 2>/dev/null || echo 0)" -gt 1048576 ]; then
+      tail -n 2000 "$CHROME_LOG" > "$CHROME_LOG.tmp" && mv "$CHROME_LOG.tmp" "$CHROME_LOG"
+    fi
+    if [ "$ran" -lt 10 ]; then
+      pause=$(( pause * 2 )); [ "$pause" -gt 60 ] && pause=60
+    else
+      pause=2
+    fi
+    echo "nestbox-desktop: Chrome exited after ${ran}s (see $CHROME_LOG); next start in ${pause}s" >&2
+    sleep "$pause"
   done
 ) &
 
