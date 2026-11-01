@@ -576,6 +576,10 @@ async fn run(ctx: &ServiceContext, router: &RuntimeRouter, principal: &Principal
         note(ctx, trace, "cutover", "the folders and the sandbox now belong to the target").await;
         let roots: Vec<Uuid> = job.roots.iter().map(|root| root.0).collect();
         place_rows(ctx, principal, job.sandbox_id, &roots, job.to).await.map_err(|e| (step("cutover"), e))?;
+        // The row names the target now, and the supervisor on the target has never seen this
+        // sandbox's policy: forget the fingerprint the source's push cached, so the next reconcile
+        // pass pushes it again.
+        crate::services::policy_service::forget_pushed_policy(job.sandbox_id);
         // The source's container goes only now: while the row still names the source, there is a
         // sandbox to go back to. Its files stay where they are as a cold copy either way.
         let _ = source.remove(&job.name).await;
@@ -731,6 +735,13 @@ async fn return_to_source(
     trace: Trace,
 ) -> bool {
     let roots: Vec<Uuid> = job.roots.iter().map(|root| root.0).collect();
+    // The failed recreate may have left a container on the target; removing it before the row goes
+    // back is what keeps a failed move from ending with the sandbox running on two nodes. A failure
+    // here is a warning: the row still has to return to the source.
+    match router.for_node(Some(job.to)).remove(&job.name).await {
+        Ok(()) => note(ctx, trace, "rollback", "removed the copy on the target").await,
+        Err(error) => tracing::warn!(move_id = %job.id, error = %error, "could not remove the copy on the target; rolling back anyway"),
+    }
     if let Err(error) = place_rows(ctx, principal, job.sandbox_id, &roots, job.from).await {
         tracing::error!(move_id = %job.id, code = error.code.0, "the folders could not be given back to the source node");
         note(ctx, trace, "rollback", "the folders could not be moved back to the source").await;
@@ -744,6 +755,9 @@ async fn return_to_source(
             note(ctx, trace, "rollback", "back on the source; its container did not start").await;
         }
     }
+    // The container that runs on the source now is new to the supervisor there; the recreate paths
+    // forget their own fingerprint, and this covers a rollback whose container never started.
+    crate::services::policy_service::forget_pushed_policy(job.sandbox_id);
     true
 }
 

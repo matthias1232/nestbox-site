@@ -2199,6 +2199,9 @@ pub async fn recreate(
     };
     match ctx.runtime.create(spec).await {
         Ok(facts) => {
+            // The container is new to the supervisor and has never seen the policy; forget the
+            // cached fingerprint so the next reconcile pass pushes it again.
+            crate::services::policy_service::forget_pushed_policy(sandbox.id);
             let _ = set_status(ctx, principal, sandbox.id, sandbox.version, SandboxStatus::Running, health_from_runtime(&facts)).await;
             // The row has to say `running` first: the files are written into the
             // container, and `write_agent_files` refuses to guess when it is gone.
