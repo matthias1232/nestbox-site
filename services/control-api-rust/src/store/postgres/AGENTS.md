@@ -40,7 +40,7 @@ the codebase where SQL appears.
 | `models.rs` | Model catalog, hardware profiles, inference rows, the catalog-sync upsert |
 | `model_installs.rs` | One model on one node: reservation, state, provider link, its job |
 | `nodes.rs` | Nodes, the local node, seed marks, display fields, sandbox counts per node |
-| `node_gateway.rs` | A node's tunnel state and egress lock, the gateway columns a join writes, the credentials a node presents (`nodes` has no policy: unscoped reads) |
+| `node_gateway.rs` | A node's tunnel state and egress lock, the gateway columns a join writes, the delete a failed install needs, the credentials a node presents (`nodes` has no policy: unscoped reads) |
 | `jobs.rs` | Jobs, targets, schedules |
 | `environments.rs` | Environments, clusters, nodes, overview counts |
 | `providers.rs` | Provider profiles, secret references; `set_endpoint` corrects the address once a server on a joined node reports where it is published |

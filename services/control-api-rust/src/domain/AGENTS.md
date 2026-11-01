@@ -83,8 +83,8 @@ list reads by name); `node_tunnel.rs` a node's tunnel and the
 "connect by address" request. `egress.rs` decides with `would_deny` and the `off_allow_all` answer.
 `login.rs` turns the in-sandbox probe into a login state and names, per agent, whether an own login
 exists (`Probe::accounts`).
-session; `model_grant.rs` a grant and the inheritance rule; `node_tunnel.rs` a node's tunnel, the
-`status.tsv` dump parser and the "connect by address" request. `egress.rs` decides with `would_deny`
-and the `off_allow_all` answer.
+session; `model_grant.rs` a grant and the inheritance rule; `node_tunnel.rs` a node's tunnel — with
+the egress lock the node list draws next to it — the `status.tsv` dump parser and the "connect by
+address" request. `egress.rs` decides with `would_deny` and the `off_allow_all` answer.
 `openshell_policy.rs` compiles rules into an OpenShell policy; `allow_hosts` adds the destinations a
 suspended sandbox may still reach, in audit mode, because OpenShell 0.1.6 has no host wildcard.

@@ -341,7 +341,7 @@ uses to find it.
 | `presence_service` | who is connected to a sandbox now |
 | `model_grant_service` | which models a sandbox may use, and where they are served; `provider_service::environment_for_sandbox` then points the agent at the accounting router (`NESTBOX_MODEL_*`, `…/s/<sandbox>/r`) |
 | `model_readiness_service` | starting and warming those models before they are used |
-| `node_connect_service` | joining a machine by address (prepare, join, apply over SSH, credentials never stored), tunnels from the hub's `status.tsv`, the egress lock |
+| `node_connect_service` | joining a machine by address (prepare, join, apply over SSH, credentials never stored), tunnels from the hub's `status.tsv`, the egress lock, and the clean-up that frees a name when an install fails after the node row exists |
 | `rule_bulk_service` | turning observation into rule drafts |
 | `node_connect_service` | joining a machine by address, tunnels, the egress lock |
 | `rule_bulk_service` | turning observation into rule drafts (one allow draft per denied or would-deny destination) |

@@ -36,8 +36,10 @@ the only place those two facts are shown together.
 - **The egress select never shows an unconfirmed choice.** A refused write leaves
   the control at the value the page knew and the error above the table; `strict`
   asks first, because it moves all of the node's traffic through this gateway.
-  The node list does not report the current lock yet, so the select starts at
-  "not read" rather than assuming `strict`.
+  The select is seeded from `egress_lock` in the tunnel answer, so it opens on
+  what the node applies; "not read" appears only until that first answer arrives.
+  A node whose lock is being written keeps the page's value: the poll in flight is
+  older than the click.
 - **A credential never stays on the page.** `ConnectNode` empties its password and
   key fields as soon as the request is answered, and the server is not allowed to
   store them at all.
