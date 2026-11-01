@@ -61,6 +61,18 @@ export default function NodesPage(props) {
       const byNode = {};
       for (const tunnel of list || []) byNode[tunnel.node_id] = tunnel;
       setTunnels(byNode);
+      // The tunnel answer also carries the node's egress lock, which is the only way the
+      // page learns where a node's traffic leaves. A node being written right now keeps the
+      // page's value: the answer on its way back is older than the click.
+      const saving = lockSaving();
+      setLocks((current) => {
+        const next = { ...current };
+        for (const tunnel of list || []) {
+          if (tunnel.node_id === saving) continue;
+          if (tunnel.egress_lock) next[tunnel.node_id] = tunnel.egress_lock;
+        }
+        return next;
+      });
       setTunnelError(null);
     } catch (failure) {
       // A console that cannot read tunnel states still shows its nodes; the page
@@ -229,11 +241,13 @@ export default function NodesPage(props) {
                           title="Where this node's traffic leaves. The node applies a change within five minutes."
                           onChange={(event) => pickLock(node, event.currentTarget.value, event.currentTarget)}
                         >
-                          <option value="" disabled>
-                            {locks()[node.id] ? LOCK_TEXT[locks()[node.id]] : 'not read'}
-                          </option>
-                          <option value="strict">Strict</option>
-                          <option value="exit_local">Exit locally</option>
+                          {/* A known lock is shown as itself; the placeholder exists only while
+                              nobody has told the page which lock this node applies. */}
+                          <Show when={!locks()[node.id]}>
+                            <option value="" disabled>not read</option>
+                          </Show>
+                          <option value="strict">{LOCK_TEXT.strict}</option>
+                          <option value="exit_local">{LOCK_TEXT.exit_local}</option>
                         </select>
                       </Show>
                     </td>

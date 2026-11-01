@@ -44,6 +44,43 @@ pub async fn name_taken(pool: &sqlx::PgPool, name: &str) -> Result<bool, StoreEr
     Ok(taken)
 }
 
+/// Delete the row of a node whose install failed, together with the vault locator of its token.
+///
+/// Returns `false`, touching nothing, when sandboxes, model installs or persistent roots still
+/// live there: the retry this clean-up exists for must never destroy work. Emptiness is the
+/// reaper's question (`nb_node_is_empty`, the function `node_join_service::node_is_empty` asks),
+/// asked here in the same statement as the delete so the answer and the row cannot drift apart.
+///
+/// The row and its secret go in one transaction. A node gone from the table but still holding a
+/// locator would be litter; a locator gone while the row stays would be a node that can no
+/// longer be reached.
+pub async fn delete_failed_node(pool: &sqlx::PgPool, node_id: Uuid) -> Result<bool, StoreError> {
+    let mut tx = pool.begin().await?;
+    let row: Option<(String, Option<Uuid>)> = sqlx::query_as(
+        "DELETE FROM nodes WHERE id = $1 AND nb_node_is_empty(id) RETURNING name, environment_id",
+    )
+    .bind(node_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((name, environment_id)) = row else {
+        return Ok(false);
+    };
+    if let Some(environment_id) = environment_id {
+        // `stored_secrets` is row-level secured and this caller has no tenant scope of its own.
+        sqlx::query("SELECT set_config('app.environment_id', $1, true)")
+            .bind(environment_id.to_string())
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM stored_secrets WHERE environment_id = $1 AND name = $2")
+            .bind(environment_id)
+            .bind(format!("node-{name}"))
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(true)
+}
+
 /// Whether a site exists in this environment, read before an install starts.
 pub async fn site_in_environment(
     scope: &mut TenantScope<'_>,
@@ -140,7 +177,7 @@ pub async fn record_tunnel_system(
 pub async fn tunnels(scope: &mut TenantScope<'_>) -> Result<Vec<TunnelStatus>, StoreError> {
     let rows = sqlx::query(
         "SELECT id, name, tunnel_state, tunnel_handshake_at, tunnel_rx_bytes, tunnel_tx_bytes,
-                public_endpoint
+                public_endpoint, egress_lock
            FROM nodes
           WHERE environment_id = $1
           ORDER BY is_local DESC, name",
@@ -160,6 +197,7 @@ pub async fn tunnels(scope: &mut TenantScope<'_>) -> Result<Vec<TunnelStatus>, S
             rx_bytes: row.try_get("tunnel_rx_bytes")?,
             tx_bytes: row.try_get("tunnel_tx_bytes")?,
             endpoint: row.try_get("public_endpoint")?,
+            egress_lock: row.try_get("egress_lock")?,
         });
     }
     Ok(out)

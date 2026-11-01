@@ -31,6 +31,11 @@ pub struct TunnelStatus {
     pub tx_bytes: i64,
     /// The node's address as the hub sees it.
     pub endpoint: Option<String>,
+    /// The lock the node applies: `strict` (everything through the hub) or `exit_local`.
+    ///
+    /// Part of the tunnel answer because the node list draws the lock in the same table as the
+    /// tunnel state, and one request for both keeps the two columns from disagreeing.
+    pub egress_lock: String,
 }
 
 /// One peer line of `wg show <if> dump`.
@@ -159,6 +164,24 @@ key-two\t(none)\t(none)\t10.77.2.2/32\t0\t0\t0\toff\n";
         assert_eq!(peers[1].endpoint, None);
         assert_eq!(peers[0].rx_bytes, 120);
         assert_eq!(peers[1].tx_bytes, 0);
+    }
+
+    #[test]
+    fn a_tunnel_status_carries_the_egress_lock() {
+        let status = TunnelStatus {
+            node_id: Uuid::nil(),
+            node_name: "far-1".to_string(),
+            state: "up".to_string(),
+            handshake_age_seconds: Some(4),
+            rx_bytes: 120,
+            tx_bytes: 340,
+            endpoint: None,
+            egress_lock: "exit_local".to_string(),
+        };
+        let json = serde_json::to_value(&status).unwrap();
+        // The node list seeds its egress select from this field, so it has to be in the answer.
+        assert_eq!(json["egress_lock"], "exit_local");
+        assert_eq!(json["node_name"], "far-1");
     }
 
     #[test]

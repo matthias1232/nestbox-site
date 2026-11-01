@@ -179,6 +179,10 @@ async fn run(
             }
         }
         Err(failure) => {
+            // A failure after `join` left the node's row behind, and that row owns the name:
+            // without this clean-up the same machine could never be tried again. The delete
+            // refuses while anything lives on the node, so work placed in the meantime survives.
+            cleanup_failed_node(ctx, config, actor, node_name).await;
             // No credentials and no token in this detail: a step name and the machine's own tail.
             let detail = serde_json::json!({
                 "node": node_name,
@@ -192,6 +196,67 @@ async fn run(
             tracing::warn!(node = node_name, step = failure.step, "connecting a machine failed");
         }
     }
+}
+
+/// Remove what a failed install already created, and tell the console.
+///
+/// A node exists from the moment `join` answered, so a failure before that finds nothing and
+/// does nothing. When one was created, the node's row and its vault locator go, the hub's peer
+/// list is rewritten so the hub stops dialling a machine that never came up, and a `down` event
+/// reaches the console whose list still shows the node that appeared while the job ran.
+async fn cleanup_failed_node(
+    ctx: &ServiceContext,
+    config: &Config,
+    actor: &Actor,
+    node_name: &str,
+) {
+    let Some(node_id) = node_id_by_name(ctx, actor.environment_id, node_name).await else {
+        return;
+    };
+    match crate::store::postgres::node_gateway::delete_failed_node(&ctx.pool, node_id).await {
+        Ok(true) => {
+            if node_join_service::enabled(config) {
+                if let Err(error) =
+                    node_join_service::write_peers(&ctx.pool, &config.overlay.dir).await
+                {
+                    tracing::warn!(
+                        node = node_name,
+                        code = error.code.0,
+                        "the peer list could not be rewritten after a failed install"
+                    );
+                }
+            }
+            ctx.bus.publish(LiveEvent::NodeTunnelChanged {
+                node_id,
+                environment_id: actor.environment_id,
+                state: "down".to_string(),
+            });
+        }
+        Ok(false) => tracing::warn!(
+            node = node_name,
+            "a failed install left a node that still holds work; it stays"
+        ),
+        Err(error) => tracing::warn!(
+            node = node_name,
+            error = %error,
+            "a failed install left a node row the clean-up could not remove"
+        ),
+    }
+}
+
+/// The node row a failed install created, if the job got as far as `join`.
+///
+/// Read through the installing environment's scope: the node was created there, and a node name
+/// is unique across the installation, so the row found is the one this job made.
+async fn node_id_by_name(
+    ctx: &ServiceContext,
+    environment_id: Uuid,
+    node_name: &str,
+) -> Option<Uuid> {
+    let mut scope = TenantScope::begin(&ctx.pool, environment_id).await.ok()?;
+    let node = crate::store::postgres::nodes::get_by_name(&mut scope, node_name).await.ok()?;
+    scope.commit().await.ok()?;
+    Some(node.id)
 }
 
 /// Prepare the machine, register it, then apply the identity it was given.
