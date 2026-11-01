@@ -1142,6 +1142,29 @@ pub(crate) async fn set_egress_mode_rebuilding(
 /// is the only thing that can open it. Waiting for the reconcile pass would mean up
 /// to half a minute of a blocked request, so this schedules the push itself. It is
 /// debounced per sandbox: a burst of denials costs one push.
+
+/// The fingerprints of the policies already pushed, per sandbox.
+///
+/// Module level so `forget_pushed_policy` and the sync share it: a container that
+/// was created again has a new policy to accept even when the rules did not change
+/// (ADR 0062).
+fn pushed_policies() -> &'static std::sync::Mutex<std::collections::HashMap<Uuid, String>> {
+    use std::sync::{Mutex, OnceLock};
+    static PUSHED: OnceLock<Mutex<std::collections::HashMap<Uuid, String>>> = OnceLock::new();
+    PUSHED.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Forget the pushed policy of one sandbox, so the next pass pushes it again.
+///
+/// Called after every path that creates a container again: recreate, a recipe
+/// rebuild and a move. A poisoned lock is ignored; the cache is only an
+/// optimisation and a panic elsewhere must not make this fail.
+pub fn forget_pushed_policy(sandbox_id: Uuid) {
+    if let Ok(mut pushed) = pushed_policies().lock() {
+        pushed.remove(&sandbox_id);
+    }
+}
+
 pub fn sync_openshell_soon(ctx: &ServiceContext, sandbox_id: Uuid) {
     use std::collections::HashSet;
     use std::sync::{Mutex, OnceLock};
@@ -1926,10 +1949,7 @@ async fn attached_mcp_rules(
 /// re-sends everything once. The last pushed fingerprint is kept in memory only: it
 /// is an optimisation, and losing it costs one idempotent `policy set`.
 pub async fn sync_openshell_policies(ctx: &ServiceContext) -> Result<u64, ApiError> {
-    use std::collections::HashMap;
-    use std::sync::{Mutex, OnceLock};
-    static PUSHED: OnceLock<Mutex<HashMap<Uuid, String>>> = OnceLock::new();
-    let pushed = PUSHED.get_or_init(|| Mutex::new(HashMap::new()));
+    let pushed = pushed_policies();
 
     let facts = ctx
         .runtime

@@ -96,6 +96,9 @@ pub async fn summary(
         "sandbox_id": sandbox.id,
         "name": sandbox.name,
         "status": sandbox.status.as_str(),
+        // Which runtime carries the sandbox; the console says a different sentence
+        // about allow-all on OpenShell than on Docker (ADR 0062).
+        "runtime": if crate::services::sandbox_service::openshell_runtime() { "openshell" } else { "docker" },
         "node": node.map(|(name, tunnel_state, endpoint)| serde_json::json!({
             "name": name,
             "tunnel_state": tunnel_state,
