@@ -70,6 +70,7 @@ on it.
 | `CommandsTab.jsx` | New processes with their way in (terminal, ssh, inside), polled every 2 s while open |
 | `ConnectionsTab.jsx` | Sockets and owning processes, filtered by where they go (internet, SSH, name lookups), polled every 2.5 s |
 | `ChatsTab.jsx`, `chats.js` | Model conversations read from the recorded bodies (Anthropic, OpenAI chat, OpenAI responses; SSE stitched back). Needs an inspecting egress mode |
+| `PrivacyTab.jsx` | The sandbox's privacy view: the effective mode with the sentence that explains it, the counts for 24 h / 7 d / 30 d, every finding with detector and action filters and "Load more", and this sandbox's own settings next to "Use the environment default". Allow and show-once are hidden unless the API would permit them (operator or admin, or the owner of the sandbox); the mode decides whether showing once is possible at all (`features/workbox/privacyCard.js`). Refreshed by `privacy` and `chat` events |
 | `AccessTab.jsx` | Ports, SSH key, remote snippets (`feat/console-access`) |
 | `PoliciesTab.jsx` | Effective rules, deployed state; the egress-mode labels come from `features/workbox/network.js`, so this tab and the user's card name a mode the same way (`feat/console-map-policies`) |
 | `ProcessesTab.jsx`, `InventoryTab.jsx`, `LogsTab.jsx` | `docker top`, snapshot, log tail (`feat/console-inventory`) |

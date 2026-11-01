@@ -26,6 +26,8 @@ evaluation windows, plus live chats, the topology and the shared terminals.
 | `TopologyPanel.jsx` | the live topology of the sandbox |
 | `ModelsCard.jsx` | the models the sandbox may use, with warm-up |
 | `models.js`, `models.test.js` | the card's logic: readiness badges, scope labels, who may manage |
+| `PrivacyCard.jsx` | what the privacy layer did for this sandbox: the mode badge, the last 24 h as blocked / replaced / forwarded, the newest five findings with allow and show-once, and "Show all" into the Admin Center's Privacy tab (`/sandboxes/<id>#privacy`) |
+| `privacyCard.js`, `privacyCard.test.js` | the logic both privacy views share: `modeHelp`, `modeLabel`, `modeTone`, `countsFromSummary`, `canAllow`, `canReveal`; pure, tested with `node --test privacyCard.test.js` |
 | `MoveDialog.jsx` | preflight and progress of a move to another node |
 | `move.js` | the nine move steps, their state map from events and polls, the node order |
 | `useLive.js` | one subscription to the state stream, filtered per sandbox |
@@ -44,6 +46,11 @@ The vocabulary travels the other way once: `features/sandboxes/PoliciesTab.jsx`
 imports the mode labels from `network.js`, so an administrator and a user read
 the same words for the same mode. That module is data and pure functions only —
 no state, no API call.
+`privacyCard.js` is the same arrangement for privacy: the Admin Center's
+`PrivacyTab.jsx` takes the mode labels, the mode sentences and the allow/reveal
+rule from here, so the tab and this card cannot disagree about what "observe"
+means or who may allow a value. It is pure, and `useLive.js` (already shared with
+a terminal) gives the tab the same one event stream.
 `sessions.js` is the reverse of the exception above: `features/sandboxes/` takes
 that one module from here, because the tab strip in the Admin Center and in the
 Workbox is the same list. It is pure logic — no JSX, no state, no API call — so
